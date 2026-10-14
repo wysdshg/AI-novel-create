@@ -101,9 +101,11 @@ def main() -> int:
     ap.add_argument("--min-arcs", type=int, default=1,
                     help="成组最少弧数（distill 用；设 2 = 只要跨书/跨弧的套路）")
     ap.add_argument("--batch-summarize", type=int, default=1,
-                    help="每 N 章一次概括调用（默认 1=逐章；建议 3 —— 请求数降 1/N，跨章更连贯）")
+                    help="每 N 章一次概括调用（默认 1=逐章；实测 3 —— 请求数降 2/3，跨章更连贯；"
+                         "已知副作用=批上下文倒灌，模型可能把同批后章信息写进前章摘要，见 04-F11）")
     ap.add_argument("--concurrency", type=int, default=1,
-                    help="并发批次数（默认 1=串行；建议 2~3 —— 瓶颈是等生成，并发才能提速）")
+                    help="并发批次数（默认 1=串行；网关模式实测 6 —— 四单 5176 章 r429=0，"
+                         "见 CHANGELOG 2026-10-12/14）")
     ap.add_argument("--force", action="store_true",
                     help="段切分强制清空重算（默认 False = 断点续跑，跳过已完成批次）；"
                          "也作用于 arc 幂等跳过 / distill 指纹跳过（强制重算）")
@@ -130,7 +132,8 @@ def main() -> int:
 
     dbmod.init_db()
     db = dbmod.SessionLocal()
-    # token 额度窗口（08-B17）：实测并发 4 + 批量 10 章会打爆硅基流动 429 TPM
+    # token 额度窗口（08-B17）：2026-09-19 直连单 key 时代实测「并发 4 + 批量 10 章会打爆硅基流动 429 TPM」——
+    # 该数据已过时；2026-09-25 起网关模式（硅基 3 key 轮换）实测四单 5176 章「3章/6并发」r429=0（2026-10-14 PM 验收）。
     # 2026-09-25 网关模式：预算自动按网关硅基 Key 数放大（sf_tpm_budget，2 把 → 90000）；
     # 显式 --tpm-budget 仍优先（人工覆盖）。sf_key(db) 先行刷新 GW_ACTIVE 判定。
     pi.sf_key(db)

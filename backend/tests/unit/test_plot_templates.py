@@ -117,6 +117,95 @@ class TestCrud:
 
 
 # ---------------------------------------------------------------------------
+# 列表投影 _to_list_dict（DEV-TPLLIST v3，2026-10-14）
+# 11 键 = _to_dict 减 structure/pitfalls/rhythm（8）+ 三派生计数（beat/phase/cast）；
+# 三计数口径必须与前端原消费逐字等价，空值兜底全 0。
+# ---------------------------------------------------------------------------
+class TestToListDict:
+    EXPECTED_KEYS = {
+        "id", "name", "scale", "genre_tags", "logline", "source_stats",
+        "status", "created_at", "beat_count", "phase_count", "cast_count",
+    }
+
+    def test_field_set_11_keys(self, test_db, tpl_a):
+        d = tpl._to_list_dict(tpl_a)
+        assert set(d.keys()) == self.EXPECTED_KEYS
+        # 三大字段确已剔除（列表不再驮 structure 全文）
+        assert "structure" not in d
+        assert "pitfalls" not in d
+        assert "rhythm" not in d
+
+    def test_beat_count_formula(self, test_db, tpl_a):
+        # tpl_a 结构：开局 1 beat + 高潮 1 beat = 2（与前端「遍历 phases 累加 beats」等价）
+        assert tpl._to_list_dict(tpl_a)["beat_count"] == 2
+
+    def test_phase_count_formula(self, test_db, tpl_a):
+        # 前端口径：(t.structure?.phases || []).length
+        assert tpl._to_list_dict(tpl_a)["phase_count"] == 2
+
+    def test_cast_count_formula(self, test_db, tpl_a):
+        # 前端口径：(t.structure?.cast || []).length；tpl_a 无 cast → 0，
+        # 带 cast 的模板按槽位数计（顺带覆盖 structure 无 phases 键的兜底）
+        assert tpl._to_list_dict(tpl_a)["cast_count"] == 0
+        t = tpl.create(test_db, {
+            "name": "带角色位", "scale": "arc",
+            "structure": {"cast": [{"slot": "引路人"}, {"slot": "对手"}]},
+        })
+        d = tpl._to_list_dict(t)
+        assert d["cast_count"] == 2
+        assert d["phase_count"] == 0 and d["beat_count"] == 0
+
+    def test_structure_empty_fallbacks(self, test_db, tpl_a):
+        # 兜底 ①：structure = {} → 三计数全 0
+        t = tpl.create(test_db, {"name": "空结构", "scale": "arc", "structure": {}})
+        d = tpl._to_list_dict(t)
+        assert d["beat_count"] == 0 and d["phase_count"] == 0 and d["cast_count"] == 0
+        # 兜底 ②：structure = None（直接改 ORM，绕过 create 的 or {} 归一）→ 三计数全 0
+        tpl_a.structure = None
+        test_db.commit()
+        test_db.refresh(tpl_a)
+        d = tpl._to_list_dict(tpl_a)
+        assert d["beat_count"] == 0 and d["phase_count"] == 0 and d["cast_count"] == 0
+
+    def test_list_templates_uses_projection(self, test_db, tpl_a):
+        # 接线守卫：list_templates 必须返回投影（无 structure、带三计数），
+        # 详情链路 _to_dict 不受影响（仍带 structure）
+        rows = tpl.list_templates(test_db, scale="arc")
+        assert len(rows) == 1
+        assert "structure" not in rows[0]
+        assert rows[0]["beat_count"] == 2 and rows[0]["phase_count"] == 2
+        assert "structure" in tpl._to_dict(tpl_a)
+
+    def test_list_full_vs_list_templates_divergence(self, test_db, tpl_a):
+        # v4（D1 守卫，Blocker A 教训）：list_full 走 _to_dict 返回完整 11 字段，
+        # 供篇规划分支④（_random_skeletons → _plan_prompt 靠 structure/rhythm 注入）；
+        # list_templates 投影。两者绝不能混——投影漏接进内部消费方 = 静默退化。
+        proj = tpl.list_templates(test_db, scale="arc")
+        full = tpl.list_full(test_db, scale="arc")
+        assert len(proj) == 1 and len(full) == 1
+        assert proj[0]["id"] == full[0]["id"] == tpl_a.id
+        assert "structure" not in proj[0] and "rhythm" not in proj[0]
+        assert "structure" in full[0] and full[0]["structure"]["phases"]
+        assert "rhythm" in full[0]
+
+    def test_source_stats_trimmed_in_projection_only(self, test_db):
+        # v4（G2 守卫）：投影版 source_stats 只含 3 消费子键（member_arcs 等死重剔除）；
+        # list_full / _to_dict 不修剪（篇规划与详情链路拿全量）
+        t = tpl.create(test_db, {
+            "name": "带全量stats", "scale": "arc",
+            "source_stats": {"book_names": ["甲书"], "books": 1,
+                             "member_arcs": ["arc-1", "arc-2"],
+                             "class": "夺宝", "sub_event": "群雄竞宝"},
+        })
+        proj = tpl.list_templates(test_db, scale="arc")
+        full = tpl.list_full(test_db, scale="arc")
+        assert set(proj[0]["source_stats"].keys()) == {"book_names", "books"}
+        assert "member_arcs" in full[0]["source_stats"]
+        assert "class" in full[0]["source_stats"] and "sub_event" in full[0]["source_stats"]
+        assert t.id == proj[0]["id"] == full[0]["id"]
+
+
+# ---------------------------------------------------------------------------
 # 检索 · fallback（向量不可用）
 # ---------------------------------------------------------------------------
 class TestSearchFallback:

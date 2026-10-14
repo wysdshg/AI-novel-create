@@ -155,7 +155,7 @@ def _fallback_queries(ctx: dict) -> tuple[str, list[str]]:
 def _random_skeletons(db: Session) -> list[dict]:
     """随机灵感降级：从现役骨架池抽 4~5 条（灵感触发器定位，不追求可复现）。"""
     try:
-        pool = tpl_crud.list_templates(db, scale=tpl_crud.SCALE_ARC, status="active")
+        pool = tpl_crud.list_full(db, scale=tpl_crud.SCALE_ARC, status="active")
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[plan] 随机骨架池读取失败: {type(e).__name__}: {e}")
         return []

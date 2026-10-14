@@ -129,9 +129,9 @@
 
         <div class="tp-meta">
           <span class="tp-chip">{{ scaleText(t.scale) }}</span>
-          <span class="tp-chip">{{ (t.structure?.phases || []).length }} 阶段</span>
-          <span class="tp-chip">{{ beatCount(t) }} 节拍</span>
-          <span class="tp-chip">{{ (t.structure?.cast || []).length }} 角色位</span>
+          <span class="tp-chip">{{ t.phase_count ?? (t.structure?.phases || []).length }} 阶段</span>
+          <span class="tp-chip">{{ t.beat_count ?? beatCount(t) }} 节拍</span>
+          <span class="tp-chip">{{ t.cast_count ?? (t.structure?.cast || []).length }} 角色位</span>
         </div>
 
         <div class="tp-src">
@@ -207,7 +207,7 @@
         <el-divider content-position="left">结构（阶段 → 节拍 → 多书走法）</el-divider>
 
         <el-empty
-          v-if="!(detail.structure?.phases || []).length"
+          v-if="!detailLoading && !(detail.structure?.phases || []).length"
           description="该模板没有结构数据"
           :image-size="60"
         />
@@ -246,7 +246,7 @@
         </div>
 
         <el-divider content-position="left">角色功能位（cast）</el-divider>
-        <div v-if="!(detail.structure?.cast || []).length" class="tp-none">无</div>
+        <div v-if="!detailLoading && !(detail.structure?.cast || []).length" class="tp-none">无</div>
         <div v-for="(c, ci) in detail.structure?.cast || []" :key="ci" class="tp-cast">
           <div class="tp-cast-head">
             <b>{{ c.slot }}</b>
@@ -303,6 +303,10 @@ const searchMode = ref('')
 
 const drawer = ref(false)
 const detail = ref(null)
+// DEV-TPLLIST v3（2026-10-14）：列表投影后 openDetail 的种子 {...t} 不再带 structure，
+// GET /{id} 返回前的几十毫秒里「该模板没有结构数据」/cast「无」两个假空态会闪现。
+// 加载标志 + 两处空态占位加 !detailLoading 守卫（加载期不渲染假空态，内容/真空态照常）。
+const detailLoading = ref(false)
 
 // —— B16 批量审核（2026-09-17）：来源书筛选 + 多选 ——
 const bookFilter = ref('')
@@ -497,12 +501,16 @@ function openDetail(t) {
   // 列表项（尤其来自 search 的）字段可能不全 → 拉一次详情拿完整 structure
   detail.value = { ...t }
   drawer.value = true
+  detailLoading.value = true
   plotTemplateApi
     .get(t.id)
     .then((full) => {
       detail.value = { ...full, matched_beats: t.matched_beats }
     })
     .catch(() => {})
+    .finally(() => {
+      detailLoading.value = false
+    })
 }
 
 async function changeStatus(val) {

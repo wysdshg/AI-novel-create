@@ -433,6 +433,46 @@ def _to_dict(t: PlotTemplateORM) -> dict:
     }
 
 
+def _to_list_dict(t: PlotTemplateORM) -> dict:
+    """列表投影（DEV-TPLLIST v3，2026-10-14）：`_to_dict` 减去 structure/pitfalls/rhythm
+    （8 字段），外加三个**派生计数**（共 11 键）。列表接口全量 1105 条时响应体从
+    4.67MB 降到 ~0.4MB（structure 全文占大头），卡片墙 UI 本就用不到全文。
+
+    三个计数与前端原消费口径**逐字等价**（TemplateView 卡片 chip）：
+    - beat_count  = 遍历 phases 累加各 phase 的 beats 长度（原前端 beatCount()）
+    - phase_count = len(phases)            （原前端 `(t.structure?.phases || []).length`）
+    - cast_count  = len(cast)              （原前端 `(t.structure?.cast || []).length`）
+    空值兜底：structure 为 None/{} 或无 phases/cast 键时三个计数均为 0。
+
+    ⚠️ 详情/创建/更新/审核链路继续走 `_to_dict`（不改动），搜索端点亦不投影——
+    搜索态卡片由前端 structure 兜底计算（A2 裁定），本函数只服务 `list_templates`。
+    """
+    st = t.structure or {}
+    phases = st.get("phases") or []
+    beat_count = sum(len(p.get("beats") or []) for p in phases)
+    phase_count = len(phases)
+    cast_count = len(st.get("cast") or [])
+    # v4（G2 裁定，2026-10-14）：source_stats 修剪至列表态**真实消费**的 3 子键。
+    # 库里 source_stats 共 926KB，member_arcs 独占 327KB（35.4%）且列表态零消费——
+    # 前端列表态只读 book_names/book/books（srcBooks L426-433 / t.source_stats?.books L140）；
+    # 抽屉读的 arc_refs 走详情端点（_to_dict 完整不修剪），后端 key_vocab 直读 ORM 亦不受影响。
+    ss = t.source_stats or {}
+    slim_ss = {k: ss[k] for k in ("book_names", "book", "books") if k in ss}
+    return {
+        "id": t.id,
+        "name": t.name,
+        "scale": t.scale,
+        "genre_tags": t.genre_tags or [],
+        "logline": t.logline,
+        "source_stats": slim_ss,
+        "status": t.status,
+        "created_at": t.created_at.isoformat() if t.created_at else None,
+        "beat_count": beat_count,
+        "phase_count": phase_count,
+        "cast_count": cast_count,
+    }
+
+
 def create(db: Session, data: dict) -> PlotTemplateORM:
     o = PlotTemplateORM(
         id=uuid.uuid4().hex,
@@ -476,6 +516,29 @@ def get(db: Session, template_id: str) -> PlotTemplateORM | None:
 
 def list_templates(db: Session, *, scale: str | None = None,
                    status: str | None = None) -> list[dict]:
+    q = db.query(PlotTemplateORM)
+    if scale:
+        q = q.filter(PlotTemplateORM.scale == scale)
+    if status:
+        q = q.filter(PlotTemplateORM.status == status)
+    rows = q.order_by(PlotTemplateORM.updated_at.desc()).all()
+    # DEV-TPLLIST（2026-10-14）：列表走轻量投影 `_to_list_dict`（8 字段 + 三计数，
+    # source_stats 修剪至 3 消费子键）——1105 条 active 时 4.67MB → ~0.6MB。
+    # 详情/创建/更新/审核仍走 `_to_dict`（行为零变化），search 端点不碰（A2 裁定）。
+    return [_to_list_dict(t) for t in rows]
+
+
+def list_full(db: Session, *, scale: str | None = None,
+              status: str | None = None) -> list[dict]:
+    """完整字段列表（DEV-TPLLIST v4，Blocker A / D1 裁定）。
+
+    与 `list_templates` 同签名（scale/status 过滤），但内部走 `_to_dict` 返回全部
+    11 字段（含 structure/pitfalls/rhythm、未修剪 source_stats）——供**后端内部**
+    需要完整数据的消费方：篇规划分支④ `_random_skeletons` 随机灵感骨架池
+    （`_plan_prompt` 靠 structure 取各 phase 的 beat 名、靠 rhythm 注入 prompt，
+    投影会让该分支静默退化——v3 停闸根因）。HTTP 列表端点专用投影版，
+    两者的字段分化由单测守卫（TestToListDict）。
+    """
     q = db.query(PlotTemplateORM)
     if scale:
         q = q.filter(PlotTemplateORM.scale == scale)
