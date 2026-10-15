@@ -5,9 +5,13 @@
 
 ---
 
-## 2026-10-14
+## 2026-10-15
+
+- **[DEV-TPLLIST2] 模板库分页+过滤下沉收官 ✅（增量 facets v2，PM 独立复算全过）**。`GET /plot-templates` 加 `limit/offset/tag/book`（返回 `{items,total}`；**limit=0 默认全量**——PlanView 骨架下拉 1105 零变化，单测守卫）；tag/book 过滤 Python 层下沉（口径与前端 tagFilter/srcBooks 逐字等价：tag 双形态/book 双形态）；排序加 `id` 决胜键（实测 16 组 updated_at 并列，防连翻重漏）；新增 `GET /plot-templates/facets` v2 契约（books+键大类/子事件候选+**class_subs 二级联动映射**+**genre_tags_all**）；前端 el-pagination 翻页+切筛选回第 1 页+切页清已选，题材下拉四组恢复（键大类 57/来源 3/朝代 11/状态标记 17）、子事件联动收窄恢复（秘境夺宝 144→5）。limit=50 单次 **30,700B**。单测 **41 绿**（limit=0 守卫/分页边界/facets v2）、build 绿、PM 复算：四边界/连翻 23 页无重漏/tag 70+34/book 226/组合 10+0+6（库侧独立复算一致）/facets 五字段口径全对。过程：执行方纠 PM 算术 slip（第三次——offset=1050→50 满页非 55）、PM facets 契约缺陷 v2 扩容自纠（分组留前端却断原料）。遗留 backlog：search 端点投影化+gzip、cast 全空/arc_refs 全空显示现象。
 
 - **[DEV-TPLLIST] 模板库列表瘦身收官 ✅（三停三裁，PM 独立复算全过）**。`GET /plot-templates` 1105 条 active arc 响应体 **4.67MB/1.65s → 0.58MB/0.16s**（-87.6%/-90%）：`_to_dict` 拆投影 `_to_list_dict`（11 键=8 字段+beat/phase/cast 三计数派生，口径与前端逐字等价）+ source_stats 修剪至 3 消费子键（member_arcs 327KB 死重剔除，修剪只在投影、详情不泄）；前端卡片三 chip 改「派生优先+structure 兜底」（搜索态共用卡片不退化）+ openDetail detailLoading 守卫消闪断；Blocker A 修复=新增 `list_full()`+plan_crud:158 接 1 行（篇规划分支④随机灵感不退化，PM 复算 `_random_skeletons` 产物含 structure/rhythm）。单测 27 绿（含投影/完整分化+修剪守卫）、前端 build 绿、三计数全量对库 1105/1105、详情回归 11 字段无损、搜索态 8/8 chip 一致。过程：执行方**三停三裁**——PM 任务单断言两次被独立检查推翻（前端 L132/L134 消费 structure、`list_templates` 后端内部消费方 plan_crud:158），F14 纪律双向实证；bytes 闸从 <500KB 修正为 <700KB（执行方量化 source_stats 构成后 PM 复核）。遗留 backlog：search 端点投影化+gzip 中间件、分页+过滤下沉（C4 二期）、cast 全空（0/1105）/arc_refs 全空两个既有显示现象另单。
+
+## 2026-10-14
 
 - **[裁决落地] FTL/CJS 验收遗留 5 项处置 ✅（用户拍板）**。①ch1477 覆盖不全→接受定长概括取舍，覆盖率巡检入常规：新脚本 `backend/scripts/coverage_check.py`（参数化 book 名，只读；执行方原版写在 .superpowers 禁读区，已按纪律收编到正式位）；②批上下文倒灌→prompt 禁令方案留待下次派单任务单落实（本轮未动代码）；③4 条新坑入 04：**F15** send2trash「报成实删」（A14 镜像）/ **F16** lpr 跨书失效 / **F17** r429 裸数字复现，校验器自触发与 F11 同根按「进门规矩」挂 F11 作第 4 实例不新开编号；④「3章6并发」写进 `import_novel.py` 注释（help 更新+08-B17 直连单 key 旧数据标过时，四单 5176 章 r429=0 出处可溯）；⑤未灌书 15 本清单按用户裁决不落盘。
 

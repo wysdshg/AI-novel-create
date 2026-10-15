@@ -514,18 +514,129 @@ def get(db: Session, template_id: str) -> PlotTemplateORM | None:
     return db.query(PlotTemplateORM).filter_by(id=template_id).first()
 
 
+def _sub_event_of(name: str | None) -> str | None:
+    """子事件名（DEV-TPLLIST2，2026-10-15）——与前端 `subEventOf` **逐字等价**：
+    `name.split('--')` 取第二段，去尾部 `-数字` 后缀
+    （`寻仇报复--当众清算·旧怨了结-3` → `当众清算·旧怨了结`）。无 `--` 返回 None。
+    """
+    parts = (name or "").split("--")
+    if len(parts) <= 1:
+        return None
+    return re.sub(r"-\d+$", "", parts[1])
+
+
+def _src_books(t: PlotTemplateORM) -> list:
+    """来源书名（与前端 `srcBooks` **逐字等价**）：`source_stats.book_names`
+    数组（非空）优先，否则单数 `source_stats.book`；两者皆无 → []。
+    """
+    ss = t.source_stats or {}
+    if not isinstance(ss, dict):
+        return []
+    bn = ss.get("book_names")
+    if isinstance(bn, list) and bn:
+        return bn
+    b = ss.get("book")
+    return [b] if b else []
+
+
+def _match_tag(t: PlotTemplateORM, tag: str) -> bool:
+    """tag 过滤**双形态**（与前端 loadList 客户端过滤逐字等价）：
+    `genre_tags` 含 tag **或** 子事件名（name 中段）== tag。
+    """
+    return tag in (t.genre_tags or []) or _sub_event_of(t.name) == tag
+
+
+def _match_book(t: PlotTemplateORM, book: str) -> bool:
+    """book 过滤（与前端 shown 的 `srcBooks(t).includes(book)` 口径等价）。"""
+    return book in _src_books(t)
+
+
 def list_templates(db: Session, *, scale: str | None = None,
-                   status: str | None = None) -> list[dict]:
+                   status: str | None = None, tag: str | None = None,
+                   book: str | None = None,
+                   limit: int = 0, offset: int = 0) -> dict:
+    """列表（DEV-TPLLIST2，2026-10-15）：分页 + 过滤下沉。
+
+    返回 `{"items": [...], "total": N}`：
+    - 🔴 **`limit=0`（默认）= 不限，全量返回**（旧行为；PlanView 骨架下拉等
+      不传 limit 的调用方依赖——擅自改默认值 = 停闸级事故）；
+    - `limit>0` = 分页（offset 越界返回空 items，total 不变）；
+    - 过滤在 **Python 层**完成（禁 SQL `json_each`/`LIKE`——04-E24 中文
+      `\\u` 转义坑），口径与前端原客户端过滤逐字等价：
+      tag 双形态（`_match_tag`）、book 走 `_match_book`；
+    - 顺序 `updated_at desc`（+ `id` 决胜键保证跨请求分页确定性——实测
+      arc+active 有 16 组 updated_at 并列，单列排序连翻会重/漏，A17）；
+    - `total` = **过滤后**总数（分页前计数）；
+    - items 继续走 `_to_list_dict` 投影（DEV-TPLLIST 产物，不重造）。
+    """
     q = db.query(PlotTemplateORM)
     if scale:
         q = q.filter(PlotTemplateORM.scale == scale)
     if status:
         q = q.filter(PlotTemplateORM.status == status)
-    rows = q.order_by(PlotTemplateORM.updated_at.desc()).all()
-    # DEV-TPLLIST（2026-10-14）：列表走轻量投影 `_to_list_dict`（8 字段 + 三计数，
-    # source_stats 修剪至 3 消费子键）——1105 条 active 时 4.67MB → ~0.6MB。
-    # 详情/创建/更新/审核仍走 `_to_dict`（行为零变化），search 端点不碰（A2 裁定）。
-    return [_to_list_dict(t) for t in rows]
+    rows = (q.order_by(PlotTemplateORM.updated_at.desc(), PlotTemplateORM.id)
+              .all())
+    # 过滤 → 分页（total 在分页前计数）
+    if tag:
+        rows = [t for t in rows if _match_tag(t, tag)]
+    if book:
+        rows = [t for t in rows if _match_book(t, book)]
+    total = len(rows)
+    if limit and limit > 0:
+        rows = rows[offset:offset + limit]
+    return {"items": [_to_list_dict(t) for t in rows], "total": total}
+
+
+def list_facets(db: Session, *, scale: str | None = None,
+                status: str | None = None) -> dict:
+    """筛选下拉供数（DEV-TPLLIST2 v2 契约，2026-10-15 PM 裁定扩容）：模板库页
+    下拉选项改由本函数计算，前端不再驮全量列表。
+    ⚠️ **只依赖 scale/status**（与 tag/book 无关）。
+
+    v2 契约（主体 v1 验收后增量，补 v1 契约设计缺陷——分组留前端却没给原料）：
+    - `books` = [去重排序书名]（原 allBooks 口径）；
+    - `tag_candidates` = {"键大类": [...], "子事件": [...]}（原始候选）；
+    - `class_subs` = {键大类: [子事件...]}——按 name 首段分组收集子事件
+      （`_sub_event_of`），供前端二级联动**收窄**（选「秘境夺宝」只出该类子事件）；
+    - `genre_tags_all` = 全量（scale/status 过滤后）模板 genre_tags 并集去重排序，
+      供前端三组分组（来源/朝代/状态标记，SOURCE_TAGS 等常量留前端不双份维护）。
+
+    口径（与前端原 computed 逐字等价）：
+    - `键大类` = 各模板 genre_tags 中**等于自身 name 首段**的标签
+      （原 allTagGroups 的 cls 组口径；实测与 name 首段全集相等）；
+    - `子事件` = 各模板 name 中段（去 `-数字` 后缀）去重排序
+      （原 subEventOptions 的全量并集；class_subs 为其按首段的分组视图）。
+    """
+    q = db.query(PlotTemplateORM)
+    if scale:
+        q = q.filter(PlotTemplateORM.scale == scale)
+    if status:
+        q = q.filter(PlotTemplateORM.status == status)
+    rows = q.all()
+    books: set = set()
+    classes: set = set()
+    subs: set = set()
+    class_subs: dict[str, set] = {}
+    tags_all: set = set()
+    for t in rows:
+        books.update(_src_books(t))
+        tags_all.update(t.genre_tags or [])
+        nm = t.name or ""
+        parts = nm.split("--")
+        if len(parts) > 1:
+            first = parts[0]
+            if first:
+                for g in (t.genre_tags or []):
+                    if g == first:
+                        classes.add(g)
+                # v2：按 name 首段分组收集子事件（二级联动收窄用）
+                class_subs.setdefault(first, set()).add(
+                    re.sub(r"-\d+$", "", parts[1]))
+            subs.add(re.sub(r"-\d+$", "", parts[1]))
+    return {"books": sorted(books),
+            "tag_candidates": {"键大类": sorted(classes), "子事件": sorted(subs)},
+            "class_subs": {k: sorted(v) for k, v in sorted(class_subs.items())},
+            "genre_tags_all": sorted(tags_all)}
 
 
 def list_full(db: Session, *, scale: str | None = None,

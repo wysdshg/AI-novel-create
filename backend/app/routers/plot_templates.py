@@ -3,7 +3,8 @@
 端点：
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/plot-templates` | 列表（可按 scale/status 过滤） |
+| GET | `/plot-templates` | 列表（scale/status/tag/book 过滤 + limit/offset 分页；limit=0 默认全量） |
+| GET | `/plot-templates/facets` | 筛选下拉供数（books + 题材候选，只依赖 scale/status） |
 | GET | `/plot-templates/{tid}` | 详情（含完整 structure） |
 | POST | `/plot-templates` | 创建（自动 beat 级向量化） |
 | PUT | `/plot-templates/{tid}` | 更新（结构变更自动重建向量） |
@@ -58,8 +59,26 @@ class TemplateSearch(BaseModel):
 
 @router.get("", summary="列出模板")
 def list_templates(scale: Optional[str] = None, status: Optional[str] = None,
+                   tag: Optional[str] = None, book: Optional[str] = None,
+                   limit: int = 0, offset: int = 0,
                    db: Session = Depends(get_session)):
-    return ok(svc.list_templates(db, scale=scale, status=status))
+    # DEV-TPLLIST2（2026-10-15）：分页 + 过滤下沉。
+    # 🔴 limit=0（默认）= 全量——PlanView 骨架下拉等不传 limit 的调用方行为零变化；
+    # tag/book 口径与前端原客户端过滤逐字等价（service 层 Python 过滤，禁 SQL LIKE）。
+    # 返回结构 list → {"items", "total"}：两个前端消费方均有 Array.isArray 容错
+    # （TemplateView L444 / PlanView L743），结构升级安全。
+    return ok(svc.list_templates(db, scale=scale, status=status, tag=tag,
+                                 book=book, limit=limit, offset=offset))
+
+
+@router.get("/facets", summary="筛选下拉供数（books + 题材原始候选）")
+def template_facets(scale: Optional[str] = None, status: Optional[str] = None,
+                    db: Session = Depends(get_session)):
+    # DEV-TPLLIST2（2026-10-15）：模板库页筛选下拉改由本端点供数（轻量，不驮全量列表）。
+    # 只依赖 scale/status（与 tag/book 无关）；返回 books + tag_candidates
+    # （键大类/子事件原始候选），分组展示逻辑前端自理（任务单最终契约）。
+    # ⚠️ 路由顺序：必须注册在 /{template_id} 之前，否则 "facets" 被当 template_id 吞掉。
+    return ok(svc.list_facets(db, scale=scale, status=status))
 
 
 @router.post("/search", summary="检索模板（模糊口述 / 多查询 RRF / 精确键优先）")

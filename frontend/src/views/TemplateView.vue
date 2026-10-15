@@ -16,7 +16,7 @@
       </div>
       <div class="tp-stats">
         <span class="tp-stat">共 <b>{{ total }}</b> 个</span>
-        <span v-if="statusFilter" class="tp-stat">{{ statusText(statusFilter) }} <b>{{ list.length }}</b></span>
+        <span v-if="statusFilter" class="tp-stat">{{ statusText(statusFilter) }} <b>{{ total }}</b></span>
       </div>
     </div>
 
@@ -34,13 +34,13 @@
         </template>
       </el-input>
 
-      <el-select v-model="scaleFilter" placeholder="粒度" clearable style="width: 110px" @change="loadList">
+      <el-select v-model="scaleFilter" placeholder="粒度" clearable style="width: 110px" @change="onFilterChange">
         <el-option label="故事弧" value="arc" />
         <el-option label="情节段" value="segment" />
         <el-option label="角色模板" value="character" />
       </el-select>
 
-      <el-select v-model="statusFilter" placeholder="状态" clearable style="width: 120px" @change="loadList">
+      <el-select v-model="statusFilter" placeholder="状态" clearable style="width: 120px" @change="onFilterChange">
         <el-option label="现役" value="active" />
         <el-option label="已审阅" value="reviewed" />
         <el-option label="草稿" value="draft" />
@@ -53,12 +53,12 @@
         </el-option-group>
       </el-select>
 
-      <el-select v-model="bookFilter" placeholder="来源书" clearable style="width: 140px">
+      <el-select v-model="bookFilter" placeholder="来源书" clearable style="width: 140px" @change="onFilterChange">
         <el-option v-for="b in allBooks" :key="b" :label="b" :value="b" />
       </el-select>
 
       <el-button v-if="isSearchMode" @click="exitSearch">退出检索</el-button>
-      <el-button :loading="loading" @click="loadList">刷新</el-button>
+      <el-button :loading="loading" @click="onFilterChange">刷新</el-button>
     </div>
 
     <!-- B16 批量审核（2026-09-17）：多选 + 批量改状态（过 draft 积压用） -->
@@ -177,6 +177,20 @@
       </div>
     </div>
 
+    <!-- DEV-TPLLIST2（2026-10-15）：卡片墙翻页。切页清空已选（批量审核不跨页）；
+         切任何筛选/刷新回第 1 页（见 onFilterChange）。检索态不翻页（top_k 结果本就小）。 -->
+    <div v-if="!isSearchMode && total > pageSize" class="tp-pager">
+      <el-pagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        :total="total"
+        layout="total, sizes, prev, pager, next"
+        :page-sizes="[50, 100, 200]"
+        @current-change="onPageChange"
+        @size-change="onSizeChange"
+      />
+    </div>
+
     <!-- 详情抽屉 -->
     <el-drawer v-model="drawer" :title="detail?.name || '模板详情'" size="620px" destroy-on-close>
       <div v-if="detail" class="tp-detail">
@@ -285,11 +299,17 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { plotTemplateApi } from '@/api/plotTemplate'
+import http from '@/api/http'
 
 const loading = ref(false)
 const searching = ref(false)
 const list = ref([])
 const total = ref(0)
+// DEV-TPLLIST2（2026-10-15）：卡片墙翻页状态（默认每页 50）。
+// 🔴 后端 list 端点 limit 默认 0 = 全量——本页显式带 limit 翻页，
+// 不传 limit 的调用方（PlanView 骨架下拉）行为零变化。
+const page = ref(1)
+const pageSize = ref(50)
 
 const keyword = ref('')
 // DEV-F9a（2026-10-03）：默认「故事弧 + 现役」。F8 把 265 条角色模板
@@ -312,17 +332,38 @@ const detailLoading = ref(false)
 const bookFilter = ref('')
 const selected = ref([])          // 选中的模板 id（数组比 Set 更好触发响应）
 
-const allBooks = computed(() => {
-  const s = new Set()
-  for (const t of list.value) for (const b of srcBooks(t)) s.add(b)
-  return [...s].sort()
-})
+// DEV-TPLLIST2（2026-10-15）：筛选下拉改由轻量 facets 端点供数，不再从全量 list 现取。
+// facets 只依赖 scale/status（与 tag/book 无关）→ 同参数命中缓存不重拉。
+// api 封装不在本单许可清单，直连 http（拦截器解包信封 + 统一报错，C13  covered）。
+// v2 契约（PM 裁定扩容）：+ class_subs（键大类→子事件映射，二级联动收窄）
+//                        + genre_tags_all（全量 genre_tags 并集，三组分组原料）
+const facetBooks = ref([])
+const facetTagCandidates = ref({})
+const facetClassSubs = ref({})
+const facetGenreTagsAll = ref([])
+let facetCacheKey = null
 
-// 展示集 = 列表（服务端已按 scale/status/tag 过滤）再按来源书**客户端**过滤
-const shown = computed(() =>
-  bookFilter.value
-    ? list.value.filter((t) => srcBooks(t).includes(bookFilter.value))
-    : list.value)
+async function loadFacets() {
+  const key = `${scaleFilter.value || ''}|${statusFilter.value || ''}`
+  if (facetCacheKey === key) return
+  try {
+    const params = {}
+    if (scaleFilter.value) params.scale = scaleFilter.value
+    if (statusFilter.value) params.status = statusFilter.value
+    const r = await http.get('/plot-templates/facets', { params })
+    facetBooks.value = r?.books || []
+    facetTagCandidates.value = r?.tag_candidates || {}
+    facetClassSubs.value = r?.class_subs || {}
+    facetGenreTagsAll.value = r?.genre_tags_all || []
+    facetCacheKey = key
+  } catch { /* 拦截器已报错；下拉保持为空，不残留脏数据 */ }
+}
+
+const allBooks = computed(() => facetBooks.value)
+
+// 展示集 = 服务端已按 scale/status/tag/book 过滤并分页的当前页
+// （DEV-TPLLIST2：book 过滤下沉服务端，原客户端 srcBooks 过滤退役）
+const shown = computed(() => list.value)
 
 const allVisibleSelected = computed(() =>
   shown.value.length > 0 && shown.value.every((t) => selected.value.includes(t.id)))
@@ -358,41 +399,30 @@ async function batchReview(status) {
   if (statusFilter.value) loadList()
 }
 
-// 题材标签从当前列表里现取（后端没有单独的 tag 字典端点；反正一次 list 就够）。
-// 2026-10-08 规范化：候选按四组分組展示（键大类/来源/朝代/状态标记），
-// 口径与后端清洗脚本 sk05g_tags_clean.py 一致。
+// DEV-TPLLIST2 v2（2026-10-15 PM 裁定扩容）：题材下拉恢复四组分组 + 二级联动收窄。
+// v1 契约只回键大类/子事件候选，「来源/朝代/状态标记」三组与联动收窄因缺原料暂别——
+// v2 补 class_subs（键大类→子事件映射）+ genre_tags_all（全量 genre_tags 并集），
+// 原 allTagGroups/subEventOptions 代码路径恢复，常量重新上岗（仍留前端，不双份维护）。
 const SOURCE_TAGS = new Set(['v4生成', '史书模板', '赘婿模板'])
 const DYNASTY_TAGS = new Set(['春秋（东周）', '战国', '秦末', '汉', '楚汉', '东汉', '东汉末', '新莽末', '唐', '东晋', '南宋']) // 新批次加朝代在此追加
 const STATUS_RES = [/^孤例$/, /^占位弧$/, /^含低置信成员$/, /^\d+书$/, /^待定:/]
 
-function subEventOf(t) {
-  const parts = (t.name || '').split('--')
-  return parts.length > 1 ? parts[1].replace(/-\d+$/, '') : null
-}
-
-// 二级联动：选中键大类后，子事件组动态出现（候选从 name 中段实时推导，不依赖 genre_tags）
-const subEventOptions = computed(() => {
-  if (!tagFilter.value) return []
-  const s = new Set()
-  for (const t of list.value) {
-    const parts = (t.name || '').split('--')
-    if (parts[0] === tagFilter.value && parts.length > 1) s.add(parts[1].replace(/-\d+$/, ''))
-  }
-  return [...s].sort()
-})
+// 二级联动收窄（原语义恢复）：选中键大类后，子事件组只出该类下的候选
+// （v1 为全量 144 并集不收窄；v2 读 class_subs[选中键大类]）
+const subEventOptions = computed(() =>
+  tagFilter.value ? facetClassSubs.value[tagFilter.value] || [] : [])
 
 const allTagGroups = computed(() => {
+  // 键大类候选 = 原始 cls 组口径（genre_tags 等于自身 name 首段）——per-template
+  // 语义由后端 facets 的 tag_candidates['键大类'] 承载（主体验收⑦：与全量口径一致）
+  const clsSet = new Set(facetTagCandidates.value['键大类'] || [])
   const cls = new Set(), src = new Set(), dyn = new Set(), st = new Set()
-  for (const t of list.value) {
-    const nm = t.name || ''
-    const clsName = nm.includes('--') ? nm.split('--', 1)[0] : null
-    for (const g of t.genre_tags || []) {
-      if (SOURCE_TAGS.has(g)) src.add(g)
-      else if (DYNASTY_TAGS.has(g)) dyn.add(g)
-      else if (STATUS_RES.some((re) => re.test(g))) st.add(g)
-      else if (clsName && g === clsName) cls.add(g)
-      else st.add(g) // 未归类兜底进标记组，不静默丢
-    }
+  for (const g of facetGenreTagsAll.value) {
+    if (SOURCE_TAGS.has(g)) src.add(g)
+    else if (DYNASTY_TAGS.has(g)) dyn.add(g)
+    else if (STATUS_RES.some((re) => re.test(g))) st.add(g)
+    else if (clsSet.has(g)) cls.add(g)
+    else st.add(g) // 未归类兜底进标记组，不静默丢
   }
   const sorted = (s) => [...s].sort()
   const groups = [
@@ -401,7 +431,9 @@ const allTagGroups = computed(() => {
     { label: '朝代', options: sorted(dyn) },
     { label: '状态标记', options: sorted(st) },
   ]
-  if (subEventOptions.value.length) groups.splice(1, 0, { label: '子事件', options: subEventOptions.value })
+  if (subEventOptions.value.length) {
+    groups.splice(1, 0, { label: '子事件', options: subEventOptions.value })
+  }
   return groups.filter((g) => g.options.length)
 })
 
@@ -433,34 +465,68 @@ function srcBooks(t) {
   return s.book ? [s.book] : []
 }
 
+async function fetchPage() {
+  return plotTemplateApi.list({
+    scale: scaleFilter.value,
+    status: statusFilter.value,
+    tag: tagFilter.value,
+    book: bookFilter.value,
+    limit: pageSize.value,
+    offset: (page.value - 1) * pageSize.value,
+  })
+}
+
 async function loadList() {
   loading.value = true
   isSearchMode.value = false
   try {
-    const data = await plotTemplateApi.list({
-      scale: scaleFilter.value,
-      status: statusFilter.value,
-    })
-    let rows = Array.isArray(data) ? data : data?.items || []
-    if (tagFilter.value) {
-      // 键大类走 genre_tags；子事件（name 中段）走名称匹配——二级联动选择共用一个筛选器
-      rows = rows.filter(
-        (t) => (t.genre_tags || []).includes(tagFilter.value) || subEventOf(t) === tagFilter.value
-      )
+    const data = await fetchPage()
+    // DEV-TPLLIST2：列表端点返回 {items, total}（拦截器已解包信封）；
+    // Array.isArray 兜底保留（结构升级过渡期/异常形状不炸）
+    list.value = Array.isArray(data) ? data : data?.items || []
+    total.value = Array.isArray(data) ? data.length : data?.total ?? 0
+    // 当前页越界（批量审核/快审后 item 移出过滤集，末页可能打空）→ 回退末页重取一次
+    const maxPage = Math.max(1, Math.ceil(total.value / pageSize.value))
+    if (page.value > maxPage) {
+      page.value = maxPage
+      const d2 = await fetchPage()
+      list.value = d2?.items || []
     }
-    list.value = rows
-    total.value = rows.length
   } catch (e) {
     // http 拦截器已弹错误提示；这里只需保证 UI 不残留脏数据
     list.value = []
+    total.value = 0
   } finally {
     loading.value = false
   }
 }
 
+// DEV-TPLLIST2：切任何筛选/刷新 → 回第 1 页（offset 不归零是分页+过滤组合的经典 bug）。
+// scale/status 变了下拉选项也要跟着换 → 顺带刷新 facets（同参数命中缓存不重拉）。
+function onFilterChange() {
+  page.value = 1
+  loadFacets()
+  loadList()
+}
+
+// 切页 → 清空已选（批量审核不跨页，防误导）
+function onPageChange(p) {
+  page.value = p
+  selected.value = []
+  loadList()
+}
+
+function onSizeChange(s) {
+  pageSize.value = s
+  page.value = 1
+  selected.value = []
+  loadList()
+}
+
 // 切题材算「本地过滤」——不能在 loadList 里带 tagFilter 判断，否则清空题材时
 // 会因为 allTags 依赖当前 list 而把已选中的标签选项弄丢（鸡生蛋问题）
 function onTagChange() {
+  page.value = 1   // DEV-TPLLIST2：切题材回第 1 页
   if (isSearchMode.value) {
     exitSearch()
   } else {
@@ -494,6 +560,7 @@ async function doSearch() {
 
 function exitSearch() {
   keyword.value = ''
+  page.value = 1   // DEV-TPLLIST2：退出检索回第 1 页
   loadList()
 }
 
@@ -555,7 +622,10 @@ async function removeTemplate() {
   }
 }
 
-onMounted(loadList)
+onMounted(() => {
+  loadList()
+  loadFacets()
+})
 </script>
 
 <style scoped>
@@ -694,6 +764,12 @@ onMounted(loadList)
   font-size: 12px;
   color: var(--el-text-color-secondary);
   margin-right: auto;
+}
+/* DEV-TPLLIST2（2026-10-15）：卡片墙翻页器 */
+.tp-pager {
+  display: flex;
+  justify-content: flex-end;
+  margin: 12px 0 4px;
 }
 .tp-card-check {
   margin-right: 6px;

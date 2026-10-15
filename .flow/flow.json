@@ -1,7 +1,7 @@
 {
   "version": 1,
   "project": "AI小说创作智能体",
-  "updatedAt": "2026-10-14T15:43:42.800Z",
+  "updatedAt": "2026-10-15T09:21:28.505Z",
   "modules": {
     "0": {
       "id": "0",
@@ -1628,11 +1628,11 @@
           "id": "C4",
           "type": "process",
           "name": "分页/回收站",
-          "description": "列表超过500行才做分页；回收站要全库软删除改造，判据触发才做。【2026-10-14】判据已触发（模板库1105>500）：先遣单DEV-TPLLIST列表瘦身已收官（_to_list_dict投影11键+三计数派生+source_stats修剪+list_full分化，4.67MB/1.65s→0.58MB/0.16s，PM独立复算九项全过）；分页本体+过滤下沉二期待排（与search端点投影化一并规划）",
+          "description": "列表超过500行才做分页；回收站要全库软删除改造，判据触发才做。【2026-10-15】C4 分页本体+过滤下沉已收官（DEV-TPLLIST 两刀全过：第一刀列表瘦身 4.67MB→0.58MB；第二刀 limit/offset+tag/book 服务端下沉+/facets v2+前端翻页，limit=50 单次 30KB，默认 limit=0 全量保 PlanView 骨架下拉零变化，PM 独立复算全过）。回收站仍挂起（判据未触发）。search 端点投影化+gzip 记 backlog。",
           "location": "",
           "state": "planned",
           "createdAt": "2026-09-30T13:09:13.029Z",
-          "updatedAt": "2026-10-14T15:43:42.797Z"
+          "updatedAt": "2026-10-15T09:21:28.502Z"
         },
         "D1": {
           "id": "D1",
