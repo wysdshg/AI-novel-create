@@ -1174,3 +1174,31 @@ class CharacterTemplateORM(Base):
             "voice": self.voice or {}, "behavior_patterns": self.behavior_patterns or [],
             "relation_patterns": self.relation_patterns or [],
         }
+
+
+class ContextAuditORM(Base):
+    """上下文审计（feat/context-audit）：一次生成一行，结构化记录实际发给模型的上下文块。
+
+    设计取舍：
+    - **追加写，不按章覆盖**：同一章会反复重生成，按章 upsert 会把历史冲掉；
+      按 `trace_id` 与用量日志 / 章节版本留档对齐，前端可标出「当前采用」的那次。
+    - `blocks` 是 JSON 数组（每项 key/title/priority/chars/included/truncated/reason，
+      full 档额外带 content）：块结构会持续演进，不值得每加一项就改表加列。
+    - `scene` 预留多场景（chapter/discussion/plan/character/ingest），一期只接 chapter。
+    """
+    __tablename__ = "context_audits"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(36), index=True)
+    article_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    chapter_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    chapter_no: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    trace_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    scene: Mapped[str] = mapped_column(String(16), default="chapter", index=True)
+    batch_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    capture_level: Mapped[str] = mapped_column(String(8), default="meta")   # meta / full
+    budget_level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    total_chars: Mapped[int] = mapped_column(Integer, default=0)
+    blocks: Mapped[list] = mapped_column(JSON, default=list)
+    # 生成运行时状态（CTX-AUDIT-5）：模型/状态/耗时/首字延迟/思考过程/用量/错误等，调试排查用
+    runtime: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)

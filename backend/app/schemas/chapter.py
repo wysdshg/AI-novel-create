@@ -22,6 +22,7 @@ class GenerateRequest(BaseModel):
     thread_conversation_id: Optional[str] = None  # 当前所在对话线程（会话）；同上
     ingest_level: Optional[str] = None        # 写后摄取档位：full(默认) / lite(跳过概览聚合) / none(全跳)
                                               # 仅给测试脚本多轮验证省调用用；不传=读全局配置，行为不变
+    batch_id: Optional[str] = None            # 批量生成批次号（前端循环生成时传同一个，供上下文审计分组）
 
 
 class ChapterBase(BaseModel):

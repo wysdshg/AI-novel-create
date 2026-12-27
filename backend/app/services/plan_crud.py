@@ -22,6 +22,7 @@ import copy
 import json
 import logging
 import random
+import time
 import uuid
 import re
 from datetime import datetime
@@ -415,6 +416,66 @@ def _plan_llm_with_retry(ctx: dict, templates: list[dict], hint: str,
                        f"raw 前 200 字: {last_raw[:200]!r}")
 
 
+def _record_plan_audit(db: Session, project_id: str, article_id: str, prompt_text: str,
+                       ctx: dict, templates: list[dict], hint: str, mode: str,
+                       account: dict, elapsed: float, *, status: str = "ok",
+                       error: str | None = None, attempts: int | None = None,
+                       output_preview: str | None = None) -> None:
+    """篇规划上下文审计（feat/context-audit 多场景 · scene=plan）。
+
+    记录本次规划实际发出去的东西：完整 prompt / 作者口述 / 模板骨架 / 本书上下文 /
+    模型输出 / runtime（模型、耗时、重试次数、模板名、key_match 是否生效）。
+    默认 off 不落库；任何失败只 warning，绝不影响规划主流程。
+    """
+    try:
+        from app.services import context_audit
+        from app.services import plot_import as _pi
+        model_name = _pi.GW_DS_MODEL if getattr(_pi, "GW_ACTIVE", False) else _pi.DS_MODEL
+        t_text = "\n".join(
+            f"· 《{t.get('name')}》 {t.get('logline') or ''}" for t in (templates or [])
+        ) or "（无匹配模板 → 自由规划）"
+        ctx_text = "\n".join([
+            f"篇名：{ctx.get('article_title') or '（未命名）'}",
+            f"卷概要：{ctx.get('volume_summary') or '（无）'}",
+            f"角色（可召回）：{'、'.join(ctx.get('characters') or []) or '（暂无）'}",
+            f"未回收伏笔：{'；'.join(ctx.get('foreshadows') or []) or '（无）'}",
+            f"最近正文结尾：…{(ctx.get('prev_arc') or '')[-3500:]}",
+        ])
+
+        def _blk(key: str, title: str, content: str, priority: int,
+                 included: bool = True, reason: str = "") -> dict:
+            content = content or ""
+            return {"key": key, "title": title, "priority": priority,
+                    "chars": len(content), "included": included, "truncated": False,
+                    "reason": reason, "content": content}
+
+        blocks = [
+            _blk("plan_prompt", "篇规划 prompt（完整）", prompt_text, 1000),
+            _blk("hint", "作者口述", hint or "", 1000),
+            _blk("templates", "检索到的模板骨架", t_text, 900,
+                 included=bool(templates), reason="" if templates else "无匹配模板"),
+            _blk("plan_context", "本书上下文（卷/篇/角色/伏笔/前情结尾）", ctx_text, 800),
+            _blk("plan_output", "模型输出", output_preview or "", 700,
+                 included=bool(output_preview)),
+        ]
+        context_audit.record(
+            db, project_id=project_id, blocks=blocks, scene="plan", article_id=article_id,
+            runtime={
+                "model_name": model_name, "vendor": "deepseek",
+                "enable_thinking": False,
+                "status": status, "error": error,
+                "duration_ms": int(elapsed * 1000),
+                "attempts": attempts,
+                "mode": mode,
+                "template_count": len(templates or []),
+                "template_names": [t.get("name") for t in (templates or [])],
+                "key_match": bool(account.get("key_match")),
+            },
+        )
+    except Exception as e:  # noqa: BLE001 — 审计失败不影响规划
+        logger.warning(f"[plan] 上下文审计落库失败（不影响规划）: {type(e).__name__}: {e}")
+
+
 def generate_plan(db: Session, project_id: str, article_id: str, *,
                   hint: str = "", n_chapters: int = 8,
                   force_free: bool = False,
@@ -439,12 +500,28 @@ def generate_plan(db: Session, project_id: str, article_id: str, *,
     active_count = sum(1 for c in chars_all if (c.status or "alive") == "alive")
     quota = resident_quota(active_count)
 
-    data = _plan_llm_with_retry(ctx, templates, hint, n_chapters, quota, mode, key=key)
+    _t_plan = time.monotonic()
+    _plan_prompt_text = _plan_prompt(ctx, templates, hint, n_chapters, quota, mode=mode)
+    try:
+        data = _plan_llm_with_retry(ctx, templates, hint, n_chapters, quota, mode, key=key)
+    except Exception as e:
+        _record_plan_audit(db, project_id, article_id, _plan_prompt_text, ctx, templates,
+                           hint, mode, account, time.monotonic() - _t_plan,
+                           status="error", error=f"{type(e).__name__}: {e}")
+        raise
+    _plan_elapsed = time.monotonic() - _t_plan
+    _plan_attempts = data.pop("_attempts", None)
     raw = data.pop("_raw", "") or ""
-    data.pop("_attempts", None)
     lines = _valid_lines(data.get("lines"))
     if not lines:
+        _record_plan_audit(db, project_id, article_id, _plan_prompt_text, ctx, templates,
+                           hint, mode, account, _plan_elapsed, status="error",
+                           error="模型未输出有效行", attempts=_plan_attempts,
+                           output_preview=raw)
         raise RuntimeError(f"计划生成失败：模型未输出有效行；raw 前 200 字: {raw[:200]!r}")
+    _record_plan_audit(db, project_id, article_id, _plan_prompt_text, ctx, templates,
+                       hint, mode, account, _plan_elapsed, status="ok",
+                       attempts=_plan_attempts, output_preview=raw)
     # S2②：舞台切换判断（换地图/新舞台 → 新角色名额放宽 + 前 2 章先铺人）
     stage_change = bool(data.get("stage_change"))
 

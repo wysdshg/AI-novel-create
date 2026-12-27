@@ -125,6 +125,14 @@ def _mk(key: str, title: str, content: str, priority: int, order: int,
                  order=order, min_chars=min_chars, required=required)
 
 
+def _sys_block(key: str, title: str, content: str, priority: int) -> Block | None:
+    """system 侧块：不参与 plan_budget，只用于上下文审计的结构化记录。"""
+    if not (content or "").strip():
+        return None
+    return Block(key=key, title=title, content=content, priority=priority,
+                 order=0, required=True)
+
+
 def _resolve_level(db: Session, override: str | None) -> str:
     if override:
         return override
@@ -577,6 +585,8 @@ def build_chapter_messages(
 
     # ---------- 5. 系统提示词：底线 + SKILL + 去 AI 味 ----------
     sys_parts = [BASE_SYSTEM]
+    _ref_block = ""
+    _human_block = ""
 
     skill_block = skill_dispatch.build_block(db, "chapter")
     if skill_block:
@@ -590,7 +600,7 @@ def build_chapter_messages(
         try:
             _proj = db.query(ProjectORM).filter_by(id=project_id).first()
             _ref_block = global_ref_crud.build_injection_block(
-                db, genre=getattr(_proj, "genre", None))
+                db, genre=getattr(_proj, "genre", None)) or ""
             if _ref_block:
                 sys_parts.append(_ref_block)
         except Exception as e:  # noqa: BLE001
@@ -600,7 +610,8 @@ def build_chapter_messages(
         # 2026-09-13 拍板：normal 档的禁令+写法准则与「去AI味·网文正文」SKILL 内容大量重复，
         # 双份「删减指令」把模型推向过度节俭（实测段均 12 字、句句成段）。
         # 统一降为 light：只保留最毒的 4 条句式禁令做双保险，完整纪律以 SKILL 为准。
-        sys_parts.append(humanizer.build_prompt_block(scene="novel", level="light"))
+        _human_block = humanizer.build_prompt_block(scene="novel", level="light") or ""
+        sys_parts.append(_human_block)
 
     system = "\n\n".join(p for p in sys_parts if p and p.strip())
 
@@ -608,6 +619,16 @@ def build_chapter_messages(
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": user},
+    ]
+
+    # ---------- 6. 上下文审计块（结构化，供 context_audit.record 落库；不进 SSE）----------
+    sys_audit = [
+        b for b in (
+            _sys_block("system_base", "系统提示词·底线", BASE_SYSTEM, P_CRITICAL),
+            _sys_block("skills", "写作 SKILL", skill_block, P_SKILL),
+            _sys_block("globalref", "全局条目库与造物尺度", _ref_block, P_SKILL),
+            _sys_block("humanize", "去 AI 味规则", _human_block, P_SKILL),
+        ) if b is not None
     ]
 
     meta = {
@@ -620,6 +641,8 @@ def build_chapter_messages(
         "system_chars": len(system),
         "user_chars": len(user),
         "total_chars": len(system) + len(user),
+        # 结构化块列表（含块正文）：路由层在推 SSE 前 pop 掉，只交给审计录制器
+        "audit_blocks": plan.audit_blocks(system_blocks=sys_audit),
     }
     return messages, meta
 
@@ -700,25 +723,39 @@ def build_discussion_system(
 
     # 触发式顾问指令：仅当作者最新一条消息是「征询意见/方案/方向」类提问时才追加，
     # 事实类问答不强制给 2~3 个方案，避免硬凑。
-    if is_advice_request(query_text):
-        sys_parts.append(ADVICE_DIRECTIVE)
+    advice_text = ADVICE_DIRECTIVE if is_advice_request(query_text) else ""
+    if advice_text:
+        sys_parts.append(advice_text)
 
     # 设定库目录（B 方案）：仅列 id + 名称，详情按需 LOAD_SETTING 加载，
     # 避免把全部设定描述常驻塞爆窗口。风格与参考文档目录一致（只给标识，靠模型按需请求）。
+    setting_catalog = ""
     try:
-        setting_catalog = layers.build_setting_catalog(db, project_id)
+        setting_catalog = layers.build_setting_catalog(db, project_id) or ""
         if setting_catalog:
             sys_parts.append(setting_catalog)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[context.builder] 设定目录构造失败，跳过: {e}")
 
     system = "\n\n".join(p for p in sys_parts if p and p.strip())
+
+    # 上下文审计块（结构化，供 context_audit.record 落库；路由层推 SSE 前 pop）
+    sys_audit = [
+        b for b in (
+            _sys_block("system_base", "系统提示词·商讨顾问", DISCUSSION_SYSTEM, P_CRITICAL),
+            _sys_block("skills", "写作 SKILL", skill_block, P_SKILL),
+            _sys_block("advice", "征询意见指令", advice_text, P_SKILL),
+            _sys_block("setting_catalog", "设定库目录", setting_catalog, P_REFERENCE),
+        ) if b is not None
+    ]
+
     meta = {
         "budget": plan.debug(),
         "skills": skill_dispatch.explain(db, "discussion"),
         "system_chars": len(system),
         # 观测一致性：与章节生成路径同键（08-B11），前端/日志可看「这次商讨扩展了谁」
         "entity_graph": graph_trace,
+        "audit_blocks": plan.audit_blocks(system_blocks=sys_audit),
     }
     return system, meta
 

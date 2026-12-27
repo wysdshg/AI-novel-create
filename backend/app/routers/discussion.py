@@ -20,7 +20,7 @@ from app.core.response import ok, sse_event
 from app.core.database import get_session
 import app.core.database as _db
 from app.core.context import build_discussion_system, layers
-from app.services import model_crud, character_crud, faction_crud, location_crud, usage_crud
+from app.services import model_crud, character_crud, faction_crud, location_crud, usage_crud, context_audit
 from app.services.discussion_crud import (
     list_messages,
     add_message,
@@ -489,20 +489,25 @@ def chat(
             if (_m or {}).get("role") == "user":
                 _latest_user = (_m or {}).get("content", "") or ""
                 break
+        _disc_audit_blocks: list = []
+        _disc_ctx_error = ""
+        article_id = None
+        catalog_text = ""
         try:
             sys_prompt, ctx_meta = build_discussion_system(
                 gen_db, project_id, chapter_id=chapter_id, query_text=_latest_user
             )
+            _disc_audit_blocks = list(ctx_meta.pop("audit_blocks", None) or [])   # 审计块正文不进 SSE
             yield sse_event("context", ctx_meta)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[discussion/chat] 上下文组装失败，降级: {e}")
+            _disc_ctx_error = f"{type(e).__name__}: {e}"
             sys_prompt = _SYS_PROMPT + _collect_skill_blocks(gen_db)
 
         # 按需加载目录：把「可用参考文件清单」作为稳定前缀挂到 system（配合 Ollama cache_prompt 缓存，
         # 后续轮次前缀 KV 复用）。AI 仅在需要时通过 LOAD_REFS:<ids> 请求加载具体正文，避免全量塞爆窗口。
         try:
             # 目录按「篇」维度过滤；章线程需先从章反查所属篇（孤儿章则不过滤）
-            article_id = None
             if chapter_id:
                 ch = gen_db.query(ChapterORM).filter_by(id=chapter_id).first()
                 if ch:
@@ -524,6 +529,21 @@ def chat(
                 )
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[discussion/chat] 目录构造失败，跳过: {e}")
+
+        _disc_audit_blocks.append({
+            "key": "ref_catalog", "title": "参考目录与按需加载协议",
+            "priority": 900, "chars": len(catalog_text),
+            "included": bool(catalog_text), "truncated": False,
+            "reason": "" if catalog_text else "无参考目录",
+            "content": catalog_text,
+        })
+        _disc_audit_blocks.append({
+            "key": "user_message", "title": "作者本轮提问",
+            "priority": 1000, "chars": len(_latest_user or ""),
+            "included": bool(_latest_user), "truncated": False,
+            "reason": "" if _latest_user else "无提问内容",
+            "content": _latest_user or "",
+        })
 
         messages = [{"role": "system", "content": sys_prompt}]
         for m in body.messages:
@@ -551,6 +571,7 @@ def chat(
         # adapter 可能创建失败（vendor 配置错等）→ finally 里的用量计量要引用它，先置 None
         adapter = None
         _t0 = time.monotonic()
+        _stream_err = False
         try:
             adapter = get_adapter(model_cfg["vendor"], config)
             logger.info(f'[discussion] 模型={model_cfg["model_name"]} ({model_cfg["vendor"]}) | api_base={(model_cfg["api_base"] or "")[:50]} | thinking={want_thinking}')
@@ -564,6 +585,7 @@ def chat(
             )))
         except Exception as e:  # noqa: BLE001
             # 流式失败前端只见短语，服务端必须留堆栈（Phase 3.5）
+            _stream_err = True
             logger.exception(f"[discussion] 项目商讨流式失败 project={str(project_id)[:8]}")
             yield sse_event("chunk", {"text": f"[模型调用失败：{str(e)[:200]}]"})
         finally:
@@ -628,6 +650,35 @@ def chat(
                     )
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"[discussion/chat] 用量记录失败: {e}")
+            # 上下文审计（feat/context-audit 多场景 · scene=discussion；默认 off 不落库）
+            try:
+                _think_txt = "".join(assistant_thinking)
+                _blocks = list(_disc_audit_blocks or [])
+                if _disc_ctx_error:
+                    _blocks.append({
+                        "key": "builder_error", "title": "上下文组装失败",
+                        "priority": 0, "chars": len(_disc_ctx_error),
+                        "included": True, "truncated": False, "reason": "",
+                        "content": _disc_ctx_error,
+                    })
+                context_audit.record(
+                    gen_db, project_id=project_id, scene="discussion",
+                    article_id=article_id, chapter_id=chapter_id,
+                    blocks=_blocks,
+                    runtime={
+                        "model_name": model_cfg.get("model_name"),
+                        "vendor": model_cfg.get("vendor"),
+                        "enable_thinking": bool(want_thinking),
+                        "status": "error" if _stream_err else "ok",
+                        "duration_ms": int((time.monotonic() - _t0) * 1000),
+                        "thinking": _think_txt,
+                        "thinking_chars": len(_think_txt),
+                        "word_count": len("".join(assistant_text)),
+                        "usage": getattr(adapter, "last_usage", None) if adapter is not None else None,
+                    },
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[discussion/chat] 上下文审计落库失败: {e}")
             # 关闭流式生成器自建的 session（finally 保证正常/异常都释放）
             gen_db.close()
 

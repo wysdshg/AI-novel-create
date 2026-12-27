@@ -861,6 +861,7 @@ const batch = reactive({
   currentIndex: -1,
   streamText: '',
   controller: null,    // 当前章的 AbortController（终止本章用）
+  batchId: null,       // 本次批量生成批次号（随请求传后端，供上下文审计分组）
 })
 const streamBox = ref(null)
 const batchVisible = computed(() => batch.results.some(Boolean))
@@ -942,6 +943,7 @@ async function startBatch() {
     batch.results = rows.value.map((_, i) =>
       i < existCount ? { _st: 'preset', _note: `篇内已有第 ${i + 1} 章` } : null
     )
+    batch.batchId = `b_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
     batch.paused = false
     batch.active = true
     for (let i = existCount; i < rows.value.length; i++) {
@@ -991,6 +993,7 @@ async function generateOne(i) {
         },
         temperature: 0.75,      // 与 GenerateChapterDialog 同源：低温+无惩罚是长文复读主因
         enable_thinking: true,  // 长文必须开思考防复读（chapter.py 定论）
+        batch_id: batch.batchId || null,  // 同一批次的章共用一个批次号（上下文审计分组用）
       },
       (event, data) => {
         if (event === 'chunk') {

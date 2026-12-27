@@ -22,7 +22,7 @@ from app.core.context import layers
 from app.core.gateway.registry import get_adapter
 from app.models.orm import ChapterORM, ArticleORM, VolumeORM, ProjectORM
 from app.services import (
-    app_config, discussion_crud, memory_crud, model_crud,
+    app_config, context_audit, discussion_crud, memory_crud, model_crud,
     reference_crud, skill_dispatch, usage_crud,
 )
 
@@ -459,6 +459,40 @@ def ingest_chapter(
                 extracted = normalize_extract(parsed)
                 if not extracted.get("summary"):
                     extracted = None  # 摘要都空，等于没抽出来
+
+        # 上下文审计（feat/context-audit 多场景 · scene=ingest）：抽取 prompt + 输出 + runtime
+        try:
+            _sys_txt = messages[0]["content"]
+            _user_txt = messages[1]["content"]
+            _out_txt = raw_out or ""
+            context_audit.record(
+                db, project_id=project_id, scene="ingest",
+                article_id=chapter.article_id, chapter_id=chapter.id,
+                chapter_no=chapter.chapter_no,
+                blocks=[
+                    {"key": "ingest_system", "title": "抽取 system 提示词（含记忆 SKILL）",
+                     "priority": 1000, "chars": len(_sys_txt), "included": True,
+                     "truncated": False, "reason": "", "content": _sys_txt},
+                    {"key": "ingest_chapter", "title": f"第{chapter.chapter_no}章正文（抽取输入）",
+                     "priority": 900, "chars": len(_user_txt), "included": True,
+                     "truncated": len(content) > 20000, "reason": "", "content": _user_txt},
+                    {"key": "ingest_output", "title": "抽取输出（JSON）", "priority": 800,
+                     "chars": len(_out_txt), "included": bool(_out_txt),
+                     "truncated": False,
+                     "reason": "" if _out_txt else "模型调用失败（已走规则兜底）",
+                     "content": _out_txt},
+                ],
+                runtime={
+                    "model_name": getattr(m, "model_name", None),
+                    "vendor": getattr(m, "vendor", None),
+                    "status": "ok" if _out_txt else "error",
+                    "duration_ms": int((time.monotonic() - _t0) * 1000),
+                    "parsed_ok": extracted is not None,
+                    "usage": getattr(adapter, "last_usage", None) if adapter is not None else None,
+                },
+            )
+        except Exception as e:  # noqa: BLE001 — 审计失败不影响摄取
+            logger.warning(f"[ingestion] 上下文审计落库失败（不影响摄取）: {type(e).__name__}: {e}")
 
     used_fallback = extracted is None
     if used_fallback:
