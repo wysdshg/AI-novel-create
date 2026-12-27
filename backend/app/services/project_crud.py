@@ -122,7 +122,9 @@ def update_project(db: Session, project_id: str, data: dict) -> dict | None:
 # ---------------------------------------------------------------------------
 _RULE_KEYWORDS: list[tuple[str, tuple[str, ...]]] = [
     ("历史", ("架空历史", "权谋", "朝堂", "盐政", "科举", "皇帝", "王朝", "古代",
-             "太子", "奏折", "衙门", "官场")),
+             "太子", "奏折", "衙门", "官场", "官盐", "私盐", "盐工", "盐仓",
+             "漕帮", "漕运", "公堂", "官府", "州府", "押解", "查封", "知县",
+             "推官", "知府", "朝廷", "军饷", "粮饷")),
     ("仙侠", ("修仙", "修真", "灵气", "宗门", "丹药", "飞剑", "筑基", "金丹",
              "渡劫", "仙师", "灵石")),
     ("玄幻", ("斗气", "魔法", "异世", "武魂", "玄幻", "魔兽", "血脉")),
@@ -185,8 +187,13 @@ def detect_genre(db: Session, *, name: str = "", summary: str = "",
     canon, reason, source, picked = None, "", "rule", []
     try:
         from app.services import plot_import as _pi
-        raw = _pi.sf_chat(db, _detect_genre_prompt(name, summary, text, templates),
-                          scene="sf_genre_detect", max_tokens=500, temperature=0.2)
+        key = _pi.ms_key(db)
+        if not key:
+            raise RuntimeError("未配置魔搭/网关 Key")
+        raw = _pi._ms_post(
+            key, _detect_genre_prompt(name, summary, text, templates),
+            max_tokens=600, timeout=300, thinking=False,
+            on_usage=_pi.make_usage_cb("ms_genre_detect"))
         data = _pi.parse_json_loose(raw or "") or {}
         g = genre_svc.normalize(data.get("genre"))
         if g:

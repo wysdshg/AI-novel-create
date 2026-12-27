@@ -106,9 +106,10 @@ def update_project_settings(
         raise HTTPException(status_code=404, detail="作品不存在")
     ids = body.get("setting_ids")
     if ids is not None:
-        # 校验所有 id 都存在于全局设定库中
-        from app.models.orm import SettingORM
+        # 校验所有 id 都存在于全局设定库或设定模板库中（两者共用 ProjectORM.setting_ids 空间）
+        from app.models.orm import SettingORM, SettingTemplateORM
         valid_ids = set(r[0] for r in db.query(SettingORM.id).all())
+        valid_ids |= set(r[0] for r in db.query(SettingTemplateORM.id).all())
         invalid = [i for i in ids if i not in valid_ids]
         if invalid:
             raise HTTPException(status_code=400, detail=f"无效的设定 ID: {invalid[:5]}")

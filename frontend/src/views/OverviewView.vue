@@ -127,8 +127,10 @@ async function redetectGenre() {
     } catch {
       return
     }
-    await projectApi.update(id, { genre: res.genre })
-    await projectApi.updateSettings(id, res.setting_template_ids || [])
+    await projectApi.update(id, {
+      genre: res.genre,
+      setting_ids: res.setting_template_ids || [],
+    })
     const n = store.novels.find((x) => x.id === id)
     if (n) n.genre = res.genre
     ElMessage.success(`已应用题材：${res.genre}`)

@@ -120,13 +120,14 @@ class TestDetectGenre:
     def test_llm_result_used(self, test_db, monkeypatch):
         self._seed(test_db)
         import app.services.plot_import as pi
+        monkeypatch.setattr(pi, "ms_key", lambda db: "ms-key")
 
-        def fake_chat(db, prompt, **kw):
+        def fake_post(key, prompt, **kw):
             assert "可选题材" in prompt and "t_ls" in prompt
             return json.dumps({"genre": "架空历史", "setting_template_ids": ["t_ls"],
                                "reason": "盐政权谋"}, ensure_ascii=False)
 
-        monkeypatch.setattr(pi, "sf_chat", fake_chat)
+        monkeypatch.setattr(pi, "_ms_post", fake_post)
         r = project_crud.detect_genre(test_db, name="权谋书", summary="宋代盐政")
         assert r["source"] == "llm"
         assert r["genre"] == "历史"
@@ -136,7 +137,8 @@ class TestDetectGenre:
     def test_invalid_template_id_filtered_and_fallback(self, test_db, monkeypatch):
         self._seed(test_db)
         import app.services.plot_import as pi
-        monkeypatch.setattr(pi, "sf_chat", lambda db, prompt, **kw: json.dumps(
+        monkeypatch.setattr(pi, "ms_key", lambda db: "ms-key")
+        monkeypatch.setattr(pi, "_ms_post", lambda key, prompt, **kw: json.dumps(
             {"genre": "历史", "setting_template_ids": ["不存在的id"], "reason": "x"},
             ensure_ascii=False))
         r = project_crud.detect_genre(test_db, name="权谋书", summary="盐政")
@@ -146,16 +148,28 @@ class TestDetectGenre:
     def test_llm_failure_falls_back_to_rules(self, test_db, monkeypatch):
         self._seed(test_db)
         import app.services.plot_import as pi
+        monkeypatch.setattr(pi, "ms_key", lambda db: "ms-key")
 
-        def boom(db, prompt, **kw):
+        def boom(key, prompt, **kw):
             raise RuntimeError("网关挂了")
 
-        monkeypatch.setattr(pi, "sf_chat", boom)
+        monkeypatch.setattr(pi, "_ms_post", boom)
         r = project_crud.detect_genre(
             test_db, name="盐政风云", summary="主角卷入朝堂权谋与盐政改革")
         assert r["source"] == "rule"
         assert r["genre"] == "历史"
         assert "t_ls" in r["setting_template_ids"]
+
+    def test_rule_history_beats_polluted_xianxia_words(self, test_db, monkeypatch):
+        """历史关键词足够多时，不应被旧玄幻模板残留的「筑基」误判成仙侠。"""
+        self._seed(test_db)
+        import app.services.plot_import as pi
+        monkeypatch.setattr(pi, "ms_key", lambda db: None)
+        r = project_crud.detect_genre(
+            test_db, name="王从天降",
+            summary="众人押解残部至州府，查封季家，揭露私运官盐案，最终在州府公堂击败对手。"
+                    "旧稿残留筑基期设定。")
+        assert r["genre"] == "历史"
 
     def test_detect_project_uses_first_chapter(self, test_db, monkeypatch):
         from app.models.orm import ChapterORM, ProjectORM
@@ -165,7 +179,8 @@ class TestDetectGenre:
                                content="朝堂之上，皇帝与太子争论盐政。"))
         test_db.commit()
         import app.services.plot_import as pi
-        monkeypatch.setattr(pi, "sf_chat", lambda *a, **k: (_ for _ in ()).throw(
+        monkeypatch.setattr(pi, "ms_key", lambda db: "ms-key")
+        monkeypatch.setattr(pi, "_ms_post", lambda *a, **k: (_ for _ in ()).throw(
             RuntimeError("no llm")))
         r = project_crud.detect_project_genre(test_db, p["id"])
         assert r["project_id"] == p["id"]
@@ -209,3 +224,22 @@ class TestSkillGenreGate:
         assert s.genres == ["玄幻", "仙侠"]
         got = custom_skill_crud.get_custom_skill(test_db, s.id)
         assert got.genres == ["玄幻", "仙侠"]
+
+
+# ---------------------------------------------------------------------------
+# 作品设定选择接口：setting_ids 同时接受设定库 id 与设定模板 id
+# ---------------------------------------------------------------------------
+class TestProjectSettingsEndpoint:
+    def test_accepts_setting_template_ids(self, test_db):
+        import pytest
+        from fastapi import HTTPException
+        from app.routers import projects as projects_router
+        test_db.add(_tpl("t_ls", "架空历史设定", "架空历史"))
+        p = project_crud.create_project(test_db, {"name": "书", "genre": "历史"})
+        res = projects_router.update_project_settings(
+            p["id"], {"setting_ids": ["t_ls"]}, db=test_db)
+        assert res["data"]["setting_ids"] == ["t_ls"]
+        with pytest.raises(HTTPException) as ei:
+            projects_router.update_project_settings(
+                p["id"], {"setting_ids": ["不存在"]}, db=test_db)
+        assert ei.value.status_code == 400
