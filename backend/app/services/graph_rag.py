@@ -90,8 +90,12 @@ def _entity_line(etype: str, row, meta_note: str | None = None) -> str:
 
 
 def assemble(db: Session, project_id: str, seeds: list[dict], *,
-             max_edges: int = 80) -> dict:
-    """一跳 + 分块组装。`seeds = [{id, type}]`（可用 resolve_seeds 产出）。"""
+             max_edges: int = 80, include_characters: bool = True) -> dict:
+    """一跳 + 分块组装。`seeds = [{id, type}]`（可用 resolve_seeds 产出）。
+
+    include_characters=False：调用方（章节 builder）已有独立的角色设定块时，
+    跳过【出场人物】【已死亡角色】两段，避免同一批人物卡重复注入（context-slim）。
+    """
     blocks: dict[str, list[str]] = {"characters": [], "skills": [], "items": [],
                                     "factions": [], "locations": [], "relations": []}
     dead: list[str] = []
@@ -99,7 +103,8 @@ def assemble(db: Session, project_id: str, seeds: list[dict], *,
     try:
         seed_ids = {s["id"] for s in seeds if s.get("id")}
         if not seed_ids:
-            return {"blocks": blocks, "injection": "", "edges": 0, "dead": []}
+            return {"blocks": blocks, "injection": "", "edges": 0, "dead": [],
+                    "include_characters": include_characters}
 
         weights = _weights(db)
         edges = (db.query(EntityRelationORM)
@@ -169,36 +174,39 @@ def assemble(db: Session, project_id: str, seeds: list[dict], *,
     except Exception as e:  # noqa: BLE001 - 增强失败不阻断
         logger.warning(f"[graph_rag] 组装失败（返回空块）: {type(e).__name__}: {e}")
 
-    injection = _render(blocks)
-    return {"blocks": blocks, "injection": injection, "edges": seen_edges, "dead": dead}
+    injection = _render(blocks, include_characters=include_characters)
+    return {"blocks": blocks, "injection": injection, "edges": seen_edges, "dead": dead,
+            "include_characters": include_characters}
 
 
-def _render(blocks: dict) -> str:
+def _render(blocks: dict, include_characters: bool = True) -> str:
     """分块组装注入文本（出场人物前置）。"""
     parts: list[str] = []
-    if blocks.get("characters"):
+    if include_characters and blocks.get("characters"):
         parts.append("【出场人物】\n" + "\n".join(blocks["characters"]))
-    if blocks.get("dead"):
+    if include_characters and blocks.get("dead"):
         parts.append("【已死亡角色（只作提及，不可复活、不可再行动）】\n" + "\n".join(blocks["dead"]))
     if blocks.get("skills"):
-        parts.append("【相关技能】\n" + "\n".join(blocks["skills"]))
+        parts.append("【相关技能】\n" + "\n".join(blocks["skills"][:10]))
     if blocks.get("items"):
-        parts.append("【相关物品】\n" + "\n".join(blocks["items"]))
+        parts.append("【相关物品】\n" + "\n".join(blocks["items"][:15]))
     if blocks.get("factions"):
-        parts.append("【相关势力】\n" + "\n".join(blocks["factions"]))
+        parts.append("【相关势力】\n" + "\n".join(blocks["factions"][:10]))
     if blocks.get("locations"):
-        parts.append("【相关地点】\n" + "\n".join(blocks["locations"]))
+        parts.append("【相关地点】\n" + "\n".join(blocks["locations"][:10]))
     if blocks.get("relations"):
-        parts.append("【关系网（一跳）】\n" + "\n".join(blocks["relations"][:40]))
+        parts.append("【关系网（一跳）】\n" + "\n".join(blocks["relations"][:20]))
     return "\n\n".join(parts)
 
 
 def build_injection(db: Session, project_id: str, *, names: list[str] | None = None,
-                    seed_ids: list[dict] | None = None, max_edges: int = 80) -> str:
+                    seed_ids: list[dict] | None = None, max_edges: int = 80,
+                    include_characters: bool = True) -> str:
     """便捷入口：按名字或 ID 组装注入文本。任何失败返回空串。"""
     try:
         seeds = seed_ids or resolve_seeds(db, project_id, names or [])
-        return assemble(db, project_id, seeds, max_edges=max_edges)["injection"]
+        return assemble(db, project_id, seeds, max_edges=max_edges,
+                        include_characters=include_characters)["injection"]
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[graph_rag] build_injection 失败: {type(e).__name__}: {e}")
         return ""

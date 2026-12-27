@@ -562,6 +562,29 @@ def score_reference(doc: ReferenceDocORM, query_text: str, entity_names: set[str
     return round(score, 2)
 
 
+def _strip_excluded_chapters(text: str, excluded: set[int]) -> str:
+    """把篇章摘要里指定章号的段落去掉（这些章已由 recent_memory 块覆盖，避免重复注入）。"""
+    if not text or not excluded:
+        return text
+    marks = list(_CH_MARK_RE.finditer(text))
+    if not marks:
+        return text
+    head = text[:marks[0].start()].strip()
+    kept: list[str] = []
+    for i, m in enumerate(marks):
+        try:
+            no = int(m.group(1))
+        except (TypeError, ValueError):
+            no = -1
+        if no in excluded:
+            continue
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(text)
+        kept.append(text[m.start():end].strip())
+    if not kept:
+        return ""
+    return ((head + "\n\n") if head else "") + "\n\n".join(kept)
+
+
 def pick_relevant(
     db: Session,
     project_id: str,
@@ -570,6 +593,7 @@ def pick_relevant(
     entity_names: set[str] | None = None,
     top_k: int = 4,
     per_doc_chars: int = 3000,
+    exclude_chapter_nos: set[int] | None = None,
 ) -> tuple[str, list[dict]]:
     """挑出与本章相关的参考文档，拼成上下文（A3+A4：关键词/向量双通道 RRF + rerank 重排）。
 
@@ -679,6 +703,10 @@ def pick_relevant(
     for d in must:
         text = (d.content_text or "").strip()
         if not text:
+            continue
+        # context-slim：最近 N 章已由 recent_memory 注入，篇章摘要里这些章段剥掉
+        text = _strip_excluded_chapters(text, exclude_chapter_nos or set())
+        if not text.strip():
             continue
         blocks.append(f"【本篇已写剧情摘要】\n{text[:per_doc_chars * 2]}")
         detail.append({"id": d.id, "filename": d.filename, "score": None, "reason": "本篇剧情摘要（必备）"})

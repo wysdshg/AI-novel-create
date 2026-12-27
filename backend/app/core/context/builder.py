@@ -223,7 +223,12 @@ def build_chapter_messages(
         from app.services import graph_rag
         if graph_rag.enabled(db):
             seed_names = sorted(mentions.get("characters") or set())[:10]
-            _inj = graph_rag.build_injection(db, project_id, names=seed_names)
+            # include_characters=False：人物卡已由 layer_characters 注入，GraphRAG 只补
+            # 技能/物品/势力/地点/关系网，避免同一批人物简介重复注入（context-slim）。
+            _inj = graph_rag.build_injection(
+                db, project_id, names=seed_names,
+                max_edges=40, include_characters=False,
+            )
             if _inj:
                 _add(_mk(key="graphrag", title="关联实体与关系网（一跳）",
                          content=_inj, priority=P_CRITICAL, order=45))
@@ -256,6 +261,8 @@ def build_chapter_messages(
         db, project_id, article_id,
         query_text=hint_text + " " + (disc_block.content if disc_block else ""),
         entity_names=entity_names,
+        # 最近 N 章已由 recent_memory 块给出，篇章摘要里对应章段不再重复注入
+        exclude_chapter_nos={chapter_no - i for i in range(1, recent_n + 1)},
     )
     _add(_mk("references", "【参考资料】", ref_text, P_REFERENCE, order=70, min_chars=500))
 
@@ -476,7 +483,12 @@ def build_discussion_system(
         from app.services import graph_rag
         if graph_rag.enabled(db):
             seed_names = sorted(mentions.get("characters") or set())[:10]
-            _inj = graph_rag.build_injection(db, project_id, names=seed_names)
+            # include_characters=False：人物卡已由 layer_characters 注入，GraphRAG 只补
+            # 技能/物品/势力/地点/关系网，避免同一批人物简介重复注入（context-slim）。
+            _inj = graph_rag.build_injection(
+                db, project_id, names=seed_names,
+                max_edges=40, include_characters=False,
+            )
             if _inj:
                 _add(_mk(key="graphrag", title="关联实体与关系网（一跳）",
                          content=_inj, priority=P_CRITICAL, order=45))

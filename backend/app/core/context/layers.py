@@ -304,6 +304,8 @@ def _render_character_full(db: Session, c: CharacterORM) -> str:
         head_bits.append(f"{c.age}岁")
     if c.current_level:
         head_bits.append(c.current_level)
+    if (c.status or "") in ("死亡", "陨落", "已死亡"):
+        head_bits.append("已死亡")
     out = [f"· {c.name}（{'，'.join(head_bits)}）"]
     if (c.personality or "").strip():
         out.append(f"  性格：{c.personality.strip()}")
@@ -352,6 +354,8 @@ def _render_character_brief(c: CharacterORM) -> str:
         bits.append(c.gender)
     if c.current_level:
         bits.append(c.current_level)
+    if (c.status or "") in ("死亡", "陨落", "已死亡"):
+        bits.append("已死亡")
     tail = (c.brief or c.personality or "").strip().replace("\n", " ")
     if len(tail) > 40:
         tail = tail[:40] + "…"
@@ -432,6 +436,21 @@ def layer_entities(db: Session, project_id: str, focus: dict[str, set[str]] | No
     def _locations():
         rows = db.query(LocationORM).filter_by(project_id=project_id).all()
         if not rows:
+            # 2026-12-27 context-slim：地点表为空时（地点抽取仍走人工确认），
+            # 从最近章记忆的 locations 字段兜底列一份高频地点，避免 entities 块只剩势力。
+            mems = (
+                db.query(ChapterMemoryORM).filter_by(project_id=project_id)
+                .order_by(ChapterMemoryORM.chapter_no.desc()).limit(8).all()
+            )
+            cnt: dict[str, int] = {}
+            for m in mems:
+                for loc in (m.locations or []):
+                    name = str(loc).strip()
+                    if len(name) >= 2:
+                        cnt[name] = cnt.get(name, 0) + 1
+            if cnt:
+                top = sorted(cnt.items(), key=lambda x: (-x[1], x[0]))[:8]
+                sections.append("地点（近章出现）：" + "、".join(n for n, _ in top))
             return
         items = []
         for l in rows:

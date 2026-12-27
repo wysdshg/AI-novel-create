@@ -5,9 +5,9 @@ import uuid
 from app.core.context import layers
 from app.models.orm import (
     ArticleORM, ArticlePlanORM, ChapterMemoryORM, ChapterORM,
-    ProjectORM, VolumeORM,
+    ProjectORM, ReferenceDocORM, VolumeORM,
 )
-from app.services import app_config, ingestion
+from app.services import app_config, global_ref_crud as gr, graph_rag, ingestion, reference_crud
 
 
 def _uid():
@@ -115,3 +115,77 @@ def test_aggregate_overview_manual_always_llm(test_db, monkeypatch):
 
     assert "篇《第一篇》" in calls and "卷《第一卷》" in calls and "小说总览" in calls
     assert res["volumes"] == 1 and res["project"] == 1
+
+
+def test_reference_digest_strips_chapters_covered_by_recent_memory(test_db):
+    """篇章摘要里最近 N 章（已由 recent_memory 覆盖）不再重复注入。"""
+    pid = _uid()
+    test_db.add(ProjectORM(id=pid, name="测试书"))
+    body = (
+        "本篇已完成章节的剧情摘要，按章号排列。\n\n"
+        "<!-- ch:1 -->\n## 第1章 旧事\n第一章摘要。\n\n"
+        "<!-- ch:2 -->\n## 第2章 近事\n第二章摘要。\n\n"
+        "<!-- ch:3 -->\n## 第3章 新事\n第三章摘要。"
+    )
+    test_db.add(ReferenceDocORM(
+        id=_uid(), project_id=pid, article_id=None, filename="篇章参考",
+        content_type="text/plain", size=len(body), content_text=body,
+        summary="", tags=[], source="auto",
+    ))
+    test_db.commit()
+
+    text, _detail = reference_crud.pick_relevant(
+        test_db, pid, None, "测试", exclude_chapter_nos={2, 3})
+    assert "第一章摘要" in text
+    assert "第二章摘要" not in text and "第三章摘要" not in text
+
+
+def test_graphrag_can_skip_character_cards(test_db):
+    """builder 已注入角色块时，GraphRAG 跳过【出场人物】只留关联物与关系网。"""
+    from app.models.orm import CharacterORM, EntityRelationORM, ItemORM
+    pid = _uid()
+    test_db.add(ProjectORM(id=pid, name="测试书"))
+    c = CharacterORM(id=_uid(), project_id=pid, name="雷动", role_type="主角",
+                     status="存活", personality="沉稳", brief="一句话简介")
+    it = ItemORM(id=_uid(), project_id=pid, name="淬体丹", category="丹药", summary="淬炼肉身")
+    test_db.add_all([c, it])
+    test_db.commit()
+    test_db.add(EntityRelationORM(
+        id=_uid(), project_id=pid, a_id=c.id, a_type="character",
+        b_id=it.id, b_type="item", relation_type="持有物品",
+    ))
+    test_db.commit()
+
+    full = graph_rag.build_injection(test_db, pid, names=["雷动"])
+    slim = graph_rag.build_injection(test_db, pid, names=["雷动"], include_characters=False)
+    assert "【出场人物】" in full
+    assert "【出场人物】" not in slim
+    assert "淬体丹" in slim and "关系网" in slim
+
+
+def test_entities_falls_back_to_recent_memory_locations(test_db):
+    """地点表为空时用最近章记忆的 locations 兜底，entities 块不再只有势力。"""
+    pid = _uid()
+    test_db.add(ProjectORM(id=pid, name="测试书"))
+    for no, locs in ((1, ["州府衙门", "暗河"]), (2, ["州府衙门", "渡口废祠"])):
+        test_db.add(ChapterMemoryORM(
+            id=_uid(), project_id=pid, chapter_id=_uid(), article_id=None,
+            chapter_no=no, title=f"第{no}章", summary="摘要", locations=locs,
+        ))
+    test_db.commit()
+
+    blk = layers.layer_entities(test_db, pid)
+    assert blk is not None
+    assert "地点（近章出现）" in blk.content
+    assert "州府衙门" in blk.content
+
+
+def test_globalref_candidates_capped_per_category(test_db):
+    """globalref 每类候选默认只给 5 个（原 8 个，context-slim 控体积）。"""
+    for i in range(8):
+        gr.add_item(test_db, name=f"测试丹{chr(0x4e00 + i)}", category="丹药",
+                    brief="x", genre="仙侠")
+    blk = gr.build_injection_block(test_db, genre="玄幻")
+    assert blk is not None
+    line = next(x for x in blk.splitlines() if "物品·丹药" in x)
+    assert len(line.split("：", 1)[1].split("、")) == 5
