@@ -10,7 +10,7 @@ import uuid
 import pytest
 
 from app.models.orm import (
-    ArticleORM, ChapterVariantORM, ContextAuditORM,
+    ArticleORM, ChapterVariantORM, ContextAuditORM, DiscussionMessageORM,
     ModelConfigORM, ProjectORM, VolumeORM,
 )
 from app.routers import chapter as chapter_router
@@ -133,6 +133,15 @@ def test_meta_capture_records_audit_and_trace_id(test_db, fake_ok):
     assert var is not None
     assert var.metrics.get("trace_id") == done["trace_id"]
     assert var.metrics.get("batch_id") == "batch-xyz"
+    assert done["audit_id"] == row.id
+
+    # 该章对话线程里推了一张「上下文参考」卡片，点击可打开审计详情
+    card = (test_db.query(DiscussionMessageORM)
+            .filter_by(chapter_id=saved["chapter_id"]).all())
+    audit_cards = [m for m in card if (m.meta or {}).get("type") == "context_audit"]
+    assert len(audit_cards) == 1
+    assert audit_cards[0].meta["audit_id"] == row.id
+    assert audit_cards[0].meta["trace_id"] == done["trace_id"]
 
 
 def test_failure_path_also_records_audit(test_db, fake_boom):

@@ -94,7 +94,13 @@
       </div>
 
       <el-main class="cv-chat">
-        <ChatPanel :messages="messages" @pick-direction="onPickDirection" @confirm-entities="onConfirmEntities" />
+        <ChatPanel
+          :messages="messages"
+          @pick-direction="onPickDirection"
+          @confirm-entities="onConfirmEntities"
+          @open-audit="onOpenAudit"
+        />
+        <ContextAuditDrawer v-model="auditVisible" :audit-id="auditId" />
       </el-main>
 
       <el-footer class="cv-input" height="auto">
@@ -112,10 +118,18 @@ import { useProjectStore } from '@/store/project'
 import { memoryApi } from '@/api/assist'
 import ChatPanel from '@/components/workspace/ChatPanel.vue'
 import ChatInput from '@/components/workspace/ChatInput.vue'
+import ContextAuditDrawer from '@/components/ContextAuditDrawer.vue'
 
 const store = useProjectStore()
 const welcomeText = ref('')
 const enableThinking = ref(false)
+const auditVisible = ref(false)
+const auditId = ref('')
+const onOpenAudit = (meta) => {
+  if (!meta?.audit_id) return
+  auditId.value = meta.audit_id
+  auditVisible.value = true
+}
 
 // 标题：选章时显示「《小说》· 章名」，对话级显示 「对话·时间戳」，否则仅显示小说名
 const chatTitle = computed(() => {

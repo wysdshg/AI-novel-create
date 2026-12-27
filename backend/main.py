@@ -48,6 +48,7 @@ from app.routers import (
     # ——E3 全局物品/技能库管理页 ——
     global_ref,
     setting_template,
+    context_audit,    # 上下文审计查询（feat/context-audit）
 )# 统一日志：必须在任何业务模块打日志之前初始化，否则 INFO 级日志会被
 # logging 的「last resort」处理器（仅 WARNING+）静默丢掉。级别可用 NA_LOG_LEVEL 覆盖。
 setup_logging()
@@ -86,6 +87,7 @@ for r in (
     casting,                                          # Phase 7.3 角色选角
     global_ref,                                       # E3 物品技能库管理
     setting_template,                                 # 设定模板（按题材一套一套）
+    context_audit,                                    # 上下文审计查询（feat/context-audit）
 ):
     app.include_router(r.router, prefix="/api/v1")
 

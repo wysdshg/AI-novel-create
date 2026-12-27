@@ -25,6 +25,7 @@ import WorkflowEditorView from '@/views/WorkflowEditorView.vue' // 工作流画�
 import SkillListView from '@/views/SkillListView.vue'     // 数据库·技能库（按小说隔离的角色技能表）
 import EvalView from '@/views/EvalView.vue'               // Phase 4.1 生成评估（版本留档 / 打分 / 对比）
 import ObservabilityView from '@/views/ObservabilityView.vue'  // Phase 4.2/4.3 观测（用量计量 + 反馈回流）
+import ContextAuditView from '@/views/ContextAuditView.vue'    // 上下文审计（feat/context-audit）
 import PlanView from '@/views/PlanView.vue'                    // Phase 7.5 篇规划（计划/选角/引入单/连续性）
 import NotFoundView from '@/views/NotFoundView.vue'            // 404（2026-09-15，08-B2①）
 
@@ -86,6 +87,9 @@ const routes = [
       // Phase 4.2/4.3 观测：用量计量 + 反馈回流（同样靠左侧栏入口进入）
       { path: 'observability', name: 'observability', component: ObservabilityView,
         meta: { title: '观测', hideTopNav: true } },
+      // 上下文审计（feat/context-audit）：按项目列生成时的上下文块，靠左侧栏入口进入
+      { path: 'context-audit', name: 'context-audit', component: ContextAuditView,
+        meta: { title: '上下文审计', hideTopNav: true } },
       // Phase 7.5 篇规划：计划表格 + 选角 + 引入单确认 + 交接警告。
       // hideTab → 不占顶部 tab，靠左侧栏「篇规划」入口进入（入口见 layout/MainLayout.vue，
       // ⚠️ 零入口病两连教训：路由必须配可达入口）

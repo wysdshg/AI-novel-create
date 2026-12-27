@@ -106,6 +106,21 @@
             >{{ m.meta.confirmed ? '✓ 已写入资料库' : '确认写入资料库' }}</el-button>
           </div>
 
+          <!-- 上下文参考卡片：点击打开本次生成的上下文审计抽屉 -->
+          <div
+            v-else-if="isContextAudit(m)"
+            class="cp-audit-card"
+            @click="$emit('open-audit', m.meta)"
+          >
+            <el-icon class="cp-audit-icon"><Document /></el-icon>
+            <div class="cp-audit-text">
+              <div class="cp-audit-title">上下文参考</div>
+              <div class="cp-audit-sub">
+                第 {{ m.meta.chapter_no || '?' }} 章生成时注入了哪些块、裁了哪些，点击查看
+              </div>
+            </div>
+          </div>
+
           <template v-else>
             <div v-if="m.content" class="cp-answer">{{ m.content }}</div>
             <div v-else-if="m.role === 'ai' && m.thinking" class="cp-answer cp-answer--pending">
@@ -121,10 +136,12 @@
 </template>
 
 <script setup>
+import { Document } from '@element-plus/icons-vue'
+
 defineProps({
   messages: { type: Array, default: () => [] },
 })
-defineEmits(['pick-direction', 'confirm-entities'])
+defineEmits(['pick-direction', 'confirm-entities', 'open-audit'])
 
 const isDirections = (m) =>
   m?.meta?.type === 'post_chapter_directions' &&
@@ -135,6 +152,9 @@ const isEntitySuggestion = (m) =>
   m?.meta?.type === 'entity_suggestion' &&
   Array.isArray(m?.meta?.items) &&
   m.meta.items.length > 0
+
+const isContextAudit = (m) =>
+  m?.meta?.type === 'context_audit' && !!m?.meta?.audit_id
 
 const entityLabel = (kind) =>
   kind === 'character' ? '角色' : kind === 'faction' ? '势力' : '地点'
@@ -313,4 +333,26 @@ const tensionClass = (t) => {
 .cp-entity-suggest .el-button {
   margin-top: 4px;
 }
+
+/* —— 上下文参考卡片（点击打开审计抽屉）—— */
+.cp-audit-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 240px;
+  padding: 8px 10px;
+  border: 1px solid var(--el-border-color-light);
+  border-left: 3px solid #409eff;
+  border-radius: 6px;
+  background: #f5f9ff;
+  cursor: pointer;
+  transition: box-shadow .15s, transform .1s;
+}
+.cp-audit-card:hover {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .08);
+  transform: translateY(-1px);
+}
+.cp-audit-icon { font-size: 18px; color: #409eff; flex-shrink: 0; }
+.cp-audit-title { font-size: 13px; font-weight: 600; color: #303133; }
+.cp-audit-sub { font-size: 11px; color: #909399; margin-top: 2px; }
 </style>
