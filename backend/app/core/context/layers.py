@@ -10,6 +10,7 @@
 """
 import logging
 import os
+import re
 from sqlalchemy.orm import Session
 
 from app.core.context.budget import (
@@ -120,23 +121,49 @@ def layer_world(db: Session, project_id: str, volume_id: str | None = None,
                 head += f"，题材：{p.genre}"
             head += f"，已写 {p.chapter_count or 0} 章"
             lines.append(head)
-            if (p.summary or "").strip():
-                lines.append(f"全书梗概：{p.summary.strip()}")
 
+        # 三层概览去重（2026-12-27 context-slim）：拼接型概览（全书=各卷拼接、卷=各篇拼接）
+        # 会把同一段话重复三遍。这里先把「细层级原文」从粗层级里剥掉，再按 篇→卷→全书 注入。
+        art_name, art_sum = "", ""
+        vol_name, vol_sum = "", ""
         if article_id:
             a = db.query(ArticleORM).filter_by(id=article_id).first()
             if a:
-                if (a.summary or "").strip():
-                    lines.append(f"当前篇《{a.name}》概要：{a.summary.strip()}")
-                else:
+                art_name = a.name or ""
+                art_sum = (a.summary or "").strip()
+                if not art_sum:
                     lines.append(f"当前篇：《{a.name}》")
                 v = db.query(VolumeORM).filter_by(id=a.volume_id).first()
-                if v and (v.summary or "").strip():
-                    lines.append(f"当前卷《{v.name}》概要：{v.summary.strip()}")
+                if v:
+                    vol_name = v.name or ""
+                    vol_sum = (v.summary or "").strip()
         elif volume_id:
             v = db.query(VolumeORM).filter_by(id=volume_id).first()
-            if v and (v.summary or "").strip():
-                lines.append(f"当前卷《{v.name}》概要：{v.summary.strip()}")
+            if v:
+                vol_name = v.name or ""
+                vol_sum = (v.summary or "").strip()
+
+        proj_sum = ((p.summary or "").strip() if p else "")
+
+        def _strip_child(coarse: str, fine: str) -> str:
+            if coarse and fine and fine in coarse:
+                coarse = coarse.replace(fine, "")
+                coarse = re.sub(r"[；;]{2,}", "；", coarse).strip(" ；;，,\n")
+            return coarse
+
+        proj_sum = _strip_child(proj_sum, art_sum)
+        proj_sum = _strip_child(proj_sum, vol_sum)
+        vol_sum = _strip_child(vol_sum, art_sum)
+        # 剥完重复段后若卷/全书仍是同一段（单卷拼接常见），只留更具体的卷概览
+        if vol_sum and proj_sum and (proj_sum in vol_sum or vol_sum in proj_sum):
+            proj_sum = ""
+
+        if art_sum:
+            lines.append(f"当前篇《{art_name}》概要：{art_sum}")
+        if vol_sum:
+            lines.append(f"当前卷《{vol_name}》概要：{vol_sum}")
+        if proj_sum:
+            lines.append(f"全书梗概：{proj_sum}")
 
     _safe(_load)
 
