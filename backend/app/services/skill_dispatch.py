@@ -43,8 +43,11 @@ def _norm_category(value: str | None) -> str:
     return c if c else "通用"
 
 
-def collect(db: Session, trigger: str) -> dict:
+def collect(db: Session, trigger: str, genre: str | None = None) -> dict:
     """收集指定场景下最终生效的 SKILL。
+
+    `genre`（feat/genre-system）：项目题材。带适用题材的 SKILL 只在题材匹配时生效
+    （空 genres = 全部题材通用）；不传题材时题材专属 SKILL 不注入。
 
     返回 {"active": [ORM...], "suppressed": [{"skill":ORM,"reason":str}...]}
     查询异常时返回空集合——SKILL 是增强项，绝不能因为它拖垮生成主流程。
@@ -67,7 +70,12 @@ def collect(db: Session, trigger: str) -> dict:
         logger.warning(f"[skill_dispatch] 查询 SKILL 失败 trigger={trigger}，本次按无 SKILL 处理: {type(e).__name__}: {e}")
         return empty
 
-    candidates = [r for r in rows if (r.prompt_body or "").strip()]
+    from app.services import genre as genre_svc
+    candidates = [
+        r for r in rows
+        if (r.prompt_body or "").strip()
+        and genre_svc.skill_allowed(getattr(r, "genres", None), genre)
+    ]
     if not candidates:
         return empty
 
@@ -109,9 +117,9 @@ def _render(skills: Iterable[CustomSkillORM]) -> str:
     return "\n\n".join(blocks)
 
 
-def build_block(db: Session, trigger: str) -> str:
+def build_block(db: Session, trigger: str, genre: str | None = None) -> str:
     """生成可直接拼进系统提示词的 SKILL 段落。无生效项时返回空串。"""
-    result = collect(db, trigger)
+    result = collect(db, trigger, genre=genre)
     active = result["active"]
     if not active:
         return ""
@@ -129,11 +137,12 @@ def build_block(db: Session, trigger: str) -> str:
     )
 
 
-def explain(db: Session, trigger: str) -> dict:
+def explain(db: Session, trigger: str, genre: str | None = None) -> dict:
     """调度结果的可读说明，供前端「为什么这条技能没生效」面板使用。"""
-    result = collect(db, trigger)
+    result = collect(db, trigger, genre=genre)
     return {
         "trigger": trigger,
+        "genre": genre,
         "active": [
             {
                 "id": s.id, "name": s.name, "category": _norm_category(s.category),

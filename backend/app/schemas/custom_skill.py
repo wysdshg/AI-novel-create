@@ -28,6 +28,8 @@ class CustomSkillBase(BaseModel):
     )
     enabled: bool = True
     tags: List[str] = Field(default_factory=list)
+    genres: List[str] = Field(default_factory=list,
+                              description="适用题材（规范题材名）；空 = 全部题材通用")
     # 调度控制（与 skill_dispatch 对齐）：互斥分类同类只留 priority 最高的一个；
     # 拼接按 priority 升序（高优先级更贴近指令末尾、更有效）。
     category: Optional[str] = Field(
@@ -49,6 +51,7 @@ class CustomSkillUpdate(BaseModel):
     trigger: Optional[str] = None
     enabled: Optional[bool] = None
     tags: Optional[List[str]] = None
+    genres: Optional[List[str]] = None
     category: Optional[str] = None
     priority: Optional[int] = Field(None, ge=0, le=999)
 

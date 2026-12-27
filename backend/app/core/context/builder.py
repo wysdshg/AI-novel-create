@@ -587,8 +587,14 @@ def build_chapter_messages(
     sys_parts = [BASE_SYSTEM]
     _ref_block = ""
     _human_block = ""
+    _proj = None
+    try:
+        _proj = db.query(ProjectORM).filter_by(id=project_id).first()
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[builder] 读取项目题材失败: {type(e).__name__}: {str(e)[:80]}")
+    _proj_genre = getattr(_proj, "genre", None)
 
-    skill_block = skill_dispatch.build_block(db, "chapter")
+    skill_block = skill_dispatch.build_block(db, "chapter", genre=_proj_genre)
     if skill_block:
         sys_parts.append(skill_block)
 
@@ -598,9 +604,8 @@ def build_chapter_messages(
     # 条目库为空/查询异常一律跳过，不阻断生成。
     if app_config.get(db, app_config.KEY_GLOBALREF_INJECT, True):
         try:
-            _proj = db.query(ProjectORM).filter_by(id=project_id).first()
             _ref_block = global_ref_crud.build_injection_block(
-                db, genre=getattr(_proj, "genre", None)) or ""
+                db, genre=_proj_genre) or ""
             if _ref_block:
                 sys_parts.append(_ref_block)
         except Exception as e:  # noqa: BLE001
@@ -636,7 +641,7 @@ def build_chapter_messages(
         "references": ref_detail,
         "mentions": {k: sorted(v) for k, v in mentions.items()},
         "entity_graph": graph_trace,
-        "skills": skill_dispatch.explain(db, "chapter"),
+        "skills": skill_dispatch.explain(db, "chapter", genre=_proj_genre),
         "layer_mode": lmode,
         "system_chars": len(system),
         "user_chars": len(user),
@@ -717,7 +722,13 @@ def build_discussion_system(
             + body
         )
 
-    skill_block = skill_dispatch.build_block(db, "discussion")
+    _proj_genre = None
+    try:
+        _p = db.query(ProjectORM).filter_by(id=project_id).first()
+        _proj_genre = getattr(_p, "genre", None)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[builder] 商讨读取项目题材失败: {type(e).__name__}: {str(e)[:80]}")
+    skill_block = skill_dispatch.build_block(db, "discussion", genre=_proj_genre)
     if skill_block:
         sys_parts.append(skill_block)
 
@@ -751,7 +762,7 @@ def build_discussion_system(
 
     meta = {
         "budget": plan.debug(),
-        "skills": skill_dispatch.explain(db, "discussion"),
+        "skills": skill_dispatch.explain(db, "discussion", genre=_proj_genre),
         "system_chars": len(system),
         # 观测一致性：与章节生成路径同键（08-B11），前端/日志可看「这次商讨扩展了谁」
         "entity_graph": graph_trace,

@@ -42,6 +42,18 @@ def _to_dict(o: SettingTemplateORM, *, with_content: bool = True) -> dict:
     return d
 
 
+def list_for_genre(db: Session, genre: str | None) -> list[dict]:
+    """按项目题材（含别名家族，如 历史 ↔ 架空历史）推荐设定模板；通用模板总是匹配。"""
+    from app.services import genre as genre_svc
+    rows = db.query(SettingTemplateORM).order_by(SettingTemplateORM.name).all()
+    out = []
+    for o in rows:
+        if genre_svc.setting_template_matches(o.genre, genre):
+            out.append({"id": o.id, "name": o.name, "genre": o.genre or "通用",
+                        "summary": o.summary or ""})
+    return out
+
+
 def list_templates(db: Session, *, genre: str | None = None,
                    q: str | None = None, limit: int = 200) -> list[dict]:
     """模板列表（默认不带 content 正文，避免列表页拉全文档）。"""

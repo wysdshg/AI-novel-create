@@ -200,7 +200,7 @@ const activeTab = ref('template')
 const tplKeyword = ref('')
 const tplList = ref([])
 const tplLoading = ref(false)
-const genreOptions = ['玄幻', '架空历史', '高武', '都市', '科幻', '通用']
+const genreOptions = ['玄幻', '仙侠', '高武', '历史', '都市', '悬疑', '科幻', '言情', '武侠', '其他', '通用']
 
 const tplDialog = reactive({
   visible: false, saving: false, view: false, editingId: null,

@@ -24,6 +24,13 @@ class ProjectUpdate(BaseModel):
     setting_ids: Optional[List[str]] = None
 
 
+class GenreDetectRequest(BaseModel):
+    """新建小说时的题材识别请求（无需先建项目）。"""
+    name: str = Field("", max_length=120)
+    summary: str = Field("", max_length=2000)
+    text: str = Field("", max_length=5000, description="可选的正文片段（如第一章开头）")
+
+
 class Project(ProjectBase):
     id: str
     db_backend: str = "sqlite"

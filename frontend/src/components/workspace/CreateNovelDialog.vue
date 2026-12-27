@@ -13,9 +13,19 @@
       </el-form-item>
 
       <el-form-item label="类型">
-        <el-select v-model="form.genre" placeholder="选择类型（可选）" clearable style="width: 100%">
-          <el-option v-for="g in genres" :key="g" :label="g" :value="g" />
-        </el-select>
+        <div class="cnd-genre-row">
+          <el-select
+            v-model="form.genre"
+            placeholder="选择类型（可选）"
+            clearable
+            style="flex: 1"
+            @change="onGenreChange"
+          >
+            <el-option v-for="g in genres" :key="g" :label="g" :value="g" />
+          </el-select>
+          <el-button :loading="detectLoading" @click="autoDetectGenre">自动识别题材</el-button>
+        </div>
+        <div v-if="detectHint" class="cnd-detect-hint">{{ detectHint }}</div>
       </el-form-item>
 
       <el-form-item label="简介">
@@ -105,9 +115,12 @@ const props = defineProps({ modelValue: Boolean })
 const emit = defineEmits(['update:modelValue', 'created'])
 const store = useProjectStore()
 
-const genres = ['玄幻', '都市', '悬疑', '历史', '科幻', '言情', '武侠', '其他']
+const DEFAULT_GENRES = ['玄幻', '仙侠', '高武', '历史', '都市', '悬疑', '科幻', '言情', '武侠', '其他']
+const genres = ref([...DEFAULT_GENRES])
 const formRef = ref(null)
 const submitting = ref(false)
+const detectLoading = ref(false)
+const detectHint = ref('')
 
 const form = reactive({
   name: '',
@@ -163,9 +176,66 @@ const onOpen = () => {
   selectedSettingIds.value = []
   globalVisible.value = false
   settingVisible.value = false
+  detectHint.value = ''
   formRef.value?.clearValidate?.()
+  loadGenres()
   loadGlobalRefs()
   loadSettingTemplates()
+}
+
+async function loadGenres() {
+  try {
+    const res = await projectApi.genres()
+    if (res?.genres?.length) genres.value = res.genres
+  } catch {
+    genres.value = [...DEFAULT_GENRES]
+  }
+}
+
+// 选题材自动绑定匹配的设定模板（后端按题材家族匹配，含通用模板）
+async function onGenreChange(val) {
+  if (!val) return
+  try {
+    const res = await projectApi.recommendSettingTemplates(val)
+    const ids = (res?.items || []).map((t) => t.id)
+    if (ids.length) {
+      selectedSettingIds.value = ids
+      settingVisible.value = true
+    }
+  } catch {
+    // 推荐失败不阻断创建，后端建项目时也会兜底绑定
+  }
+}
+
+async function autoDetectGenre() {
+  if (!form.name.trim() && !form.summary.trim()) {
+    ElMessage.warning('请先填写小说名称或简介，再自动识别题材')
+    return
+  }
+  detectLoading.value = true
+  detectHint.value = ''
+  try {
+    const res = await projectApi.detectGenre({
+      name: form.name.trim(),
+      summary: form.summary.trim(),
+    })
+    if (res?.genre) {
+      form.genre = res.genre
+      const ids = res.setting_template_ids || []
+      if (ids.length) {
+        selectedSettingIds.value = ids
+        settingVisible.value = true
+      }
+      const names = (res.setting_templates || []).map((t) => t.name).join('、')
+      detectHint.value = `建议题材：${res.genre}${res.reason ? '（' + res.reason + '）' : ''}`
+        + (names ? `；推荐设定模板：${names}` : '')
+      ElMessage.success(`已识别题材：${res.genre}`)
+    }
+  } catch (e) {
+    ElMessage.warning('自动识别失败：' + (e?.message || '未知错误'))
+  } finally {
+    detectLoading.value = false
+  }
 }
 
 function formatSize(bytes) {
@@ -243,4 +313,6 @@ const onSubmit = async () => {
 .cnd-setting-name { font-weight: 500; }
 .cnd-setting-cat { margin-left: 8px; font-size: 11px; }
 .cnd-setting-count { margin-top: 8px; color: #909399; font-size: 12px; text-align: right; }
+.cnd-genre-row { display: flex; gap: 8px; width: 100%; align-items: center; }
+.cnd-detect-hint { margin-top: 4px; font-size: 12px; color: #67c23a; line-height: 1.5; }
 </style>

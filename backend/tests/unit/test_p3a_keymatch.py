@@ -451,7 +451,7 @@ class TestPlanRetry:
             calls["n"] += 1
             return "garbage" if calls["n"] == 1 else good
 
-        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        monkeypatch.setattr(plan_crud, "_plan_post", _fake)
         out = plan_crud._plan_llm_with_retry(self._ctx(), [], "hint", 3, None, "hint", key="k")
         assert calls["n"] == 2, "首次解析失败必须自动重试"
         assert out["lines"][0]["no"] == 1
@@ -465,7 +465,7 @@ class TestPlanRetry:
             calls["n"] += 1
             return "garbage"
 
-        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        monkeypatch.setattr(plan_crud, "_plan_post", _fake)
         with pytest.raises(RuntimeError, match="重试"):
             plan_crud._plan_llm_with_retry(self._ctx(), [], "hint", 3, None, "hint", key="k")
         assert calls["n"] == 2, "只重试 1 次，不许无限重试"
@@ -478,7 +478,7 @@ class TestPlanRetry:
             calls["n"] += 1
             return '{"lines":[{"no":1,"beat":"a","summary":"s"}]}'
 
-        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        monkeypatch.setattr(plan_crud, "_plan_post", _fake)
         plan_crud._plan_llm_with_retry(self._ctx(), [], "hint", 3, None, "hint", key="k")
         assert calls["n"] == 1
 
@@ -570,6 +570,19 @@ class TestPlanStreaming:
             "data: [DONE]\n"]))
         assert plot_import._stream_text("http://x/v1/chat/completions", "k",
                                         {"model": "m", "messages": []})[0] == "甲乙"
+
+    def test_stream_collects_reasoning_content(self, monkeypatch):
+        """思考模式的 reasoning_content 不进正文，但传入 reasoning_out 时完整收集。"""
+        _patch_opener(monkeypatch, resp=_fake_sse_resp([
+            'data: {"choices":[{"delta":{"reasoning_content":"先想"}}]}\n', "\n",
+            'data: {"choices":[{"delta":{"reasoning_content":"再写"}}]}\n', "\n",
+            'data: {"choices":[{"delta":{"content":"正文"}}]}\n', "\n",
+            "data: [DONE]\n"]))
+        buf = []
+        text, _ = plot_import._stream_text(
+            "http://x", "k", {}, reasoning_out=buf)
+        assert text == "正文"
+        assert "".join(buf) == "先想再写"
 
     def test_stream_tolerates_bad_frame(self, monkeypatch):
         """坏帧必须跳过但不能整条断掉（对齐 openai_compat.stream 的容错）。"""

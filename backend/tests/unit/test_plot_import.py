@@ -402,6 +402,29 @@ class TestArcProvider:
         assert captured["body"]["model"] == pi.MS_MODEL
         assert captured["body"]["max_tokens"] == 123
 
+    def test_ms_post_gateway_streams_and_collects_reasoning(self, monkeypatch):
+        """网关模式走流式，thinking=True 发 enable_thinking=True，reasoning_out 透传。"""
+        captured = {}
+
+        def fake_stream(url, key, body, **kw):
+            captured["url"] = url
+            captured["body"] = body
+            captured["kw"] = kw
+            return "正文"
+
+        monkeypatch.setattr(pi, "GW_ACTIVE", True)
+        monkeypatch.setattr(pi, "_chat_post_stream", fake_stream)
+        monkeypatch.setattr(pi, "_chat_post",
+                            lambda *a, **kw: pytest.fail("网关模式不许走非流式"))
+        buf = []
+        out = pi._ms_post("k", "hello", max_tokens=16000, thinking=True,
+                          reasoning_out=buf)
+        assert out == "正文"
+        assert captured["url"].startswith(pi.GW_BASE)
+        assert captured["body"]["model"] == pi.GW_MS_MODEL
+        assert captured["body"]["chat_template_kwargs"] == {"enable_thinking": True}
+        assert captured["kw"].get("reasoning_out") is buf
+
     def test_ds_post_thinking_toggle(self, monkeypatch):
         """_ds_post 默认关思考；thinking=True 时发顶层 thinking.type=enabled。"""
         captured = {}

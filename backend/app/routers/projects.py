@@ -3,12 +3,38 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from typing import Optional, List
 
-from app.schemas.project import ProjectCreate, ProjectUpdate
+from app.schemas.project import GenreDetectRequest, ProjectCreate, ProjectUpdate
 from app.core.response import ok, paginated
 from app.core.database import get_session
-from app.services import project_crud
+from app.services import genre as genre_svc
+from app.services import project_crud, setting_template_crud
 
 router = APIRouter(tags=["作品"])
+
+
+@router.get("/genres", summary="统一题材词表")
+def list_genres():
+    return ok({"genres": list(genre_svc.CANONICAL_GENRES)})
+
+
+@router.get("/genres/setting-templates", summary="按题材推荐设定模板")
+def recommend_setting_templates(genre: Optional[str] = None,
+                                db: Session = Depends(get_session)):
+    return ok({"genre": genre, "items": setting_template_crud.list_for_genre(db, genre)})
+
+
+@router.post("/projects/detect-genre", summary="新建小说前自动识别题材")
+def detect_genre(body: GenreDetectRequest, db: Session = Depends(get_session)):
+    return ok(project_crud.detect_genre(db, name=body.name, summary=body.summary,
+                                        text=body.text))
+
+
+@router.post("/projects/{project_id}/detect-genre", summary="已建项目重新识别题材")
+def detect_project_genre(project_id: str, db: Session = Depends(get_session)):
+    res = project_crud.detect_project_genre(db, project_id)
+    if res is None:
+        raise HTTPException(status_code=404, detail="作品不存在")
+    return ok(res)
 
 
 @router.post("/projects")
@@ -80,9 +106,10 @@ def update_project_settings(
         raise HTTPException(status_code=404, detail="作品不存在")
     ids = body.get("setting_ids")
     if ids is not None:
-        # 校验所有 id 都存在于全局设定库中
-        from app.models.orm import SettingORM
+        # 校验所有 id 都存在于全局设定库或设定模板库中（两者共用 ProjectORM.setting_ids 空间）
+        from app.models.orm import SettingORM, SettingTemplateORM
         valid_ids = set(r[0] for r in db.query(SettingORM.id).all())
+        valid_ids |= set(r[0] for r in db.query(SettingTemplateORM.id).all())
         invalid = [i for i in ids if i not in valid_ids]
         if invalid:
             raise HTTPException(status_code=400, detail=f"无效的设定 ID: {invalid[:5]}")
