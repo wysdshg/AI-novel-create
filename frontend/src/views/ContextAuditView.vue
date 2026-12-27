@@ -3,6 +3,18 @@
     <div class="cav-head">
       <h3 class="cav-title">上下文审计</h3>
       <div class="cav-tools">
+        <span class="cav-capture-label">采集档位</span>
+        <el-select
+          v-model="captureLevel"
+          size="small"
+          style="width: 150px"
+          :loading="savingCapture"
+          @change="onCaptureChange"
+        >
+          <el-option label="关闭（不记录）" value="off" />
+          <el-option label="meta（只记元数据）" value="meta" />
+          <el-option label="full（含块正文）" value="full" />
+        </el-select>
         <el-select v-model="scene" size="small" style="width: 130px" @change="reload">
           <el-option label="全部场景" value="" />
           <el-option label="章节生成" value="chapter" />
@@ -21,7 +33,7 @@
         v-loading="loading"
         :data="items"
         size="small"
-        empty-text="暂无审计记录（默认关闭采集，需把 debug.capture_prompts 设为 meta 或 full）"
+        empty-text="暂无审计记录——采集档位默认关闭，请把右上角「采集档位」切到 meta 或 full 后重新生成一章"
       >
         <el-table-column label="时间" width="160">
           <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
@@ -63,8 +75,10 @@
 
 <script setup>
 import { ref, watch, onMounted } from 'vue'
+import { ElMessage } from 'element-plus'
 import { useProjectStore } from '@/store/project'
 import { contextAuditApi } from '@/api/contextAudit'
+import { assistApi } from '@/api/assist'
 import ContextAuditDrawer from '@/components/ContextAuditDrawer.vue'
 
 const store = useProjectStore()
@@ -77,6 +91,27 @@ const page = ref(1)
 const loading = ref(false)
 const drawerVisible = ref(false)
 const drawerId = ref('')
+const captureLevel = ref('off')
+const savingCapture = ref(false)
+
+const loadCaptureLevel = async () => {
+  try {
+    const res = await assistApi.getConfig()
+    captureLevel.value = res?.values?.['debug.capture_prompts'] || 'off'
+  } catch { /* 读取失败保持默认 off */ }
+}
+
+const onCaptureChange = async (val) => {
+  savingCapture.value = true
+  try {
+    await assistApi.updateConfig({ 'debug.capture_prompts': val })
+    ElMessage.success(val === 'off' ? '已关闭上下文采集' : `已开启上下文采集（${val}），重新生成章节后即可查看`)
+  } catch {
+    await loadCaptureLevel()
+  } finally {
+    savingCapture.value = false
+  }
+}
 
 const sceneLabel = (s) => ({
   chapter: '章节生成', discussion: '剧情商讨', plan: '篇规划',
@@ -113,7 +148,7 @@ const onPage = (p) => { page.value = p; load() }
 const openDetail = (row) => { drawerId.value = row.id; drawerVisible.value = true }
 
 watch(() => store.currentNovelId, reload)
-onMounted(load)
+onMounted(() => { load(); loadCaptureLevel() })
 </script>
 
 <style scoped>
@@ -121,6 +156,7 @@ onMounted(load)
 .cav-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .cav-title { margin: 0; font-size: 16px; color: #303133; }
 .cav-tools { display: flex; align-items: center; gap: 8px; }
+.cav-capture-label { font-size: 12px; color: #909399; }
 .cav-empty { padding: 40px; text-align: center; color: #909399; }
 .cav-pager { display: flex; justify-content: flex-end; margin-top: 12px; }
 </style>

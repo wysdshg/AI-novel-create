@@ -11,6 +11,7 @@
 - **[CTX-AUDIT-2] builder 块结构补全（feat/context-audit 第 2 步）**：`BudgetPlan.debug()` 的 kept/dropped/truncated 补 `title`；新增 `BudgetPlan.audit_blocks(system_blocks=…)` 产出结构化块列表（system 侧 system_base/skills/globalref/humanize + 保留/截断/丢弃三态，含 content 与 reason）；`build_chapter_messages` 与 `build_discussion_system` 的 meta 新增 `audit_blocks`（chapter 的 system 侧成块、discussion 补 skills/advice/setting_catalog）；`routers/chapter.py` 与 `routers/discussion.py` 推 SSE 前 pop 掉 `audit_blocks`（防 ctx 事件体积暴涨）；单测 +5，全量 905 绿。仍未落库（第 3 步接）。
 - **[CTX-AUDIT-3] 章节生成链路落库接线（feat/context-audit 第 3 步）**：`routers/chapter.py` 新增 `_record_audit`（saved 后按 `chapter.id` 落库，失败路径也落一行带 `builder_error` 块；默认 off 不写库）；`GenerateRequest` 新增 `batch_id` 透传到审计；`chapter_variants.metrics` 塞 `trace_id`/`batch_id` 供对齐；前端 `PlanView` 批量生成生成批次号随请求传 `batch_id`；单测 +3，全量 908 绿，前端 build 绿。
 - **[CTX-AUDIT-4] 前端审计面板 + 查询接口（feat/context-audit 第 4 步）**：后端新增 `routers/context_audit.py`（`GET /projects/{pid}/context-audits` 列表过滤分页、`GET /context-audits/{aid}` 详情）并挂载到 main.py；`chapter.py` 的 `_record_audit` 返回审计 id，落库成功且已保存章节时往该章对话线程推 `meta.type=context_audit` 的「上下文参考」卡片，`done` 事件带 `audit_id`；前端新增 `ContextAuditDrawer.vue`（按块折叠：注入/截断/丢弃标签 + 字数 + 展开看原文）、`ContextAuditView.vue` 全局审计页（场景筛选 + 分页 + 查看）、`api/contextAudit.js`、`ChatPanel.vue` 参考卡片分支、`ChatView.vue` 抽屉接线、路由 `context-audit` + 侧栏入口；单测 +3，全量 911 绿，前端 build 绿。
+- **[CTX-AUDIT-4b] 审计页加采集档位开关**：`ContextAuditView.vue` 右上角新增「采集档位」下拉（off/meta/full），读写 `PUT /api/v1/config` 的 `debug.capture_prompts`，解决默认 off 导致生成后查不到记录的问题。
 
 ## 2026-10-15
 
