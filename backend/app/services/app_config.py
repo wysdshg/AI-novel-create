@@ -45,6 +45,10 @@ KEY_GLOBALREF_INJECT = "globalref.inject_on_generate"
 KEY_AUDIT_CAPTURE = "debug.capture_prompts"
 # 上下文审计每个项目保留的最近条数（超出自动清理）
 KEY_AUDIT_KEEP = "debug.capture_keep"
+# 篇规划模板是否注入 variants 的走法概要（起承转合内容）
+KEY_PLAN_TEMPLATE_VARIANTS = "plan.template_variants"
+# 每个模板注入的走法概要字数上限
+KEY_PLAN_TEMPLATE_BUDGET = "plan.template_variants_chars"
 
 DEFAULTS: dict[str, Any] = {
     KEY_CONTEXT_BUDGET: "standard",
@@ -57,6 +61,8 @@ DEFAULTS: dict[str, Any] = {
     KEY_GLOBALREF_INJECT: True,
     KEY_AUDIT_CAPTURE: "off",
     KEY_AUDIT_KEEP: 200,
+    KEY_PLAN_TEMPLATE_VARIANTS: True,
+    KEY_PLAN_TEMPLATE_BUDGET: 1800,
     # ⬇ 2026-09-13 用户拍板下线：走向卡片不再每章自动推到对话区。
     #   代码全保留（抽取 prompt 的 next_directions 字段、_render_directions、推送块均未动），
     #   恢复方式：把此处改回 True，或在设置页 / DB app_configs 落一行
@@ -80,6 +86,8 @@ DESCRIPTIONS: dict[str, str] = {
     KEY_GLOBALREF_INJECT: "章节生成时注入全局条目库候选词与造物尺度（E4，命中惯例词防硬造）",
     KEY_AUDIT_CAPTURE: "上下文审计采集档位：off(默认不落库) / meta(只存块元数据) / full(额外存块正文)",
     KEY_AUDIT_KEEP: "上下文审计每个项目保留的最近条数（超出自动清理）",
+    KEY_PLAN_TEMPLATE_VARIANTS: "篇规划时把模板走法概要（起承转合）注入提示词（关掉只送骨架节拍名）",
+    KEY_PLAN_TEMPLATE_BUDGET: "篇规划每个模板注入的走法概要字数上限（约 1500~2000，超出截断）",
 }
 
 

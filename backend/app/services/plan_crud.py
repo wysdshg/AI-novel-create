@@ -37,6 +37,7 @@ from app.models.orm import (
 from app.services.plot_import import (
     _ds_post, ds_key, make_usage_cb, parse_json_loose, sf_chat,
 )
+from app.services import app_config
 from app.services import casting_crud
 from app.services import plot_template_crud as tpl_crud
 
@@ -271,37 +272,66 @@ def resident_quota(active_count: int) -> int:
     return max(6, min(12, int(active_count or 0) + 2))
 
 
-def _plan_prompt(ctx: dict, templates: list[dict], hint: str,
-                 n_chapters: int, resident_quota: int | None = None,
-                 *, mode: str = "hint") -> str:
-    """构造规划 prompt。
+PLAN_VARIANT_BUDGET_DEFAULT = 1800
+PLAN_VARIANTS_PER_BEAT = 2
 
-    🔴 **模板注入瘦身（2026-09-13，成本优化）**：模板只送「骨架」——
-    `name / logline / rhythm` + 各 phase 的 **beat 名**，**不送 variants 明细与 cast 明细**。
-    原因（实测）：一个模板的 `structure` JSON 有 4062~6620 字符，variants 占了绝大部分，
-    top-2 检索就是 8000+ 字符/次；而规划阶段**只需要知道"有哪些节拍可选"**，
-    "某本书在这个节拍上怎么处理的"对规划毫无用处（那是凝练阶段的输入）。
-    瘦身后模板块从 8000+ 字符降到数百字符量级，属于纯浪费的减法。
 
-    保留 `beat 名` 是刻意的：模型要靠节拍名去填 `template_ref` 字段，这一层不能砍。
+def _template_blocks_text(templates: list[dict], mode: str = "hint", *,
+                          include_variants: bool = True,
+                          variant_budget: int = PLAN_VARIANT_BUDGET_DEFAULT) -> str:
+    """模板 → 注入规划 prompt 的文本块（骨架节拍 + 按预算裁剪的走法概要）。
 
-    `mode`（DEV-F9b 四分支）只改模板区的**说法**，注入格式不变：
-    `author` = 作者显式选定（标「作者指定」，优先级高于检索候选）；
-    `random` = 随机灵感候选（由模型自己挑最贴合的 1 个）；其余 = 检索候选。
+    节拍名始终保留（模型要靠它填 `template_ref`）；走法取 variants 的 `desc`
+    （起承转合四段，缺失时退回 `how`），按 phase/beat 附在节拍名下方。
+    每个模板的走法总字数不超过 `variant_budget`，超出截断并标注，避免整坨 JSON 撑爆 prompt。
     """
     t_blocks = []
     for t in templates:
         st = t.get("structure") or {}
-        phase_lines = []
-        for ph in st.get("phases") or []:
-            beats = "、".join(b.get("beat") or "—" for b in (ph.get("beats") or []))
-            phase_lines.append(f"  · {ph.get('phase')}：{beats}")
         mark = "（作者指定）" if mode == "author" else ""
-        t_blocks.append(
-            f"《{t['name']}》{mark}—— {t.get('logline') or ''}（节奏 {t.get('rhythm') or '—'}）\n"
-            + "\n".join(phase_lines)
-        )
-    t_text = "\n\n".join(t_blocks) if t_blocks else "（无匹配模板，请根据口述与上下文自由设计本篇结构）"
+        lines = [f"《{t['name']}》{mark}—— {t.get('logline') or ''}（节奏 {t.get('rhythm') or '—'}）"]
+        used = 0
+        cut = False
+        budget = max(0, int(variant_budget or 0))
+        for ph in st.get("phases") or []:
+            lines.append(f"  【{ph.get('phase') or '—'}】")
+            for b in ph.get("beats") or []:
+                lines.append(f"    · {b.get('beat') or '—'}")
+                if not include_variants or cut:
+                    continue
+                walks: list[str] = []
+                for v in b.get("variants") or []:
+                    if not isinstance(v, dict):
+                        continue
+                    desc = str(v.get("desc") or v.get("how") or "").strip()
+                    if desc:
+                        walks.append(desc)
+                    if len(walks) >= PLAN_VARIANTS_PER_BEAT:
+                        break
+                for i, w in enumerate(walks, 1):
+                    remain = budget - used
+                    if remain <= 0:
+                        cut = True
+                        break
+                    if len(w) > remain:
+                        w = w[:max(1, remain - 1)] + "…"
+                        cut = True
+                    used += len(w)
+                    prefix = f"走法{i}" if len(walks) > 1 else "走法"
+                    lines.append(f"      {prefix}：{w}")
+        if cut:
+            lines.append("    （走法概要已达字数上限，其余略）")
+        t_blocks.append("\n".join(lines))
+    return "\n\n".join(t_blocks) if t_blocks else "（无匹配模板，请根据口述与上下文自由设计本篇结构）"
+
+
+def _template_section(templates: list[dict], mode: str = "hint", *,
+                      include_variants: bool = True,
+                      variant_budget: int = PLAN_VARIANT_BUDGET_DEFAULT) -> str:
+    """模板区完整文本（标题 + 各模板块）；prompt 与审计共用同一份，保证所见即所发。"""
+    t_text = _template_blocks_text(templates, mode=mode,
+                                   include_variants=include_variants,
+                                   variant_budget=variant_budget)
     if mode == "author":
         t_head = "【作者指定的参考模板（作者选定，请以此为本篇结构主线）】"
     elif mode == "random":
@@ -310,6 +340,33 @@ def _plan_prompt(ctx: dict, templates: list[dict], hint: str,
                   "把实际借鉴的节拍写进对应行的 template_ref。")
     else:
         t_head = "【候选模板（借鉴结构，不要照抄；与口述冲突时以口述为准）】"
+    return f"{t_head}\n{t_text}"
+
+
+def _plan_prompt(ctx: dict, templates: list[dict], hint: str,
+                 n_chapters: int, resident_quota: int | None = None,
+                 *, mode: str = "hint", template_section: str | None = None,
+                 include_variants: bool = True,
+                 variant_budget: int = PLAN_VARIANT_BUDGET_DEFAULT) -> str:
+    """构造规划 prompt。
+
+    模板注入 = 骨架（`name / logline / rhythm` + 各 phase 的节拍名）+ **走法概要**
+    （variants 的起承转合 desc，按 phase/beat 附在节拍名下）。
+    2026-09-13 曾为省 token 只送骨架，2026-12-27 审计验收确认 AI 参考不到模板走法，
+    改回按预算注入：每模板走法 ≤ `variant_budget` 字（默认 1800，可配），超出截断标注；
+    整坨 structure JSON 与 cast 明细仍不送。开关 `plan.template_variants`。
+
+    保留 `beat 名` 是刻意的：模型要靠节拍名去填 `template_ref` 字段，这一层不能砍。
+
+    `mode`（DEV-F9b 四分支）只改模板区的**说法**，注入格式不变：
+    `author` = 作者显式选定（标「作者指定」，优先级高于检索候选）；
+    `random` = 随机灵感候选（由模型自己挑最贴合的 1 个）；其余 = 检索候选。
+    `template_section` 传入时直接使用（调用方与审计共用同一份文本）。
+    """
+    if template_section is None:
+        template_section = _template_section(
+            templates, mode=mode, include_variants=include_variants,
+            variant_budget=variant_budget)
 
     ctx_lines = [
         f"篇名：{ctx.get('article_title') or '（未命名）'}",
@@ -353,7 +410,7 @@ def _plan_prompt(ctx: dict, templates: list[dict], hint: str,
            if resident_quota else "")
         + f"作者口述（最高优先级，必须尊重）：{hint or '（未提供，参考模板与上下文设计）'}\n\n"
         f"【本书上下文】\n" + "\n".join(ctx_lines) +
-        f"\n\n{t_head}\n{t_text}\n\n"
+        f"\n\n{template_section}\n\n"
         "输出 JSON（不要 markdown 代码块、不要任何额外说明）：\n"
         '{"lines":[{"no":1,"beat":"节拍名（4~8字）","summary":"本章剧情要点（60~120字，'
         '说清冲突与结果）","new_chars":["可引新角色"],"recall_chars":["召回老角色"],'
@@ -390,7 +447,8 @@ def _valid_lines(lines) -> list[dict]:
 
 def _plan_llm_with_retry(ctx: dict, templates: list[dict], hint: str,
                          n_chapters: int, resident_quota: int | None, mode: str,
-                         *, key: str, attempts: int = 2) -> dict:
+                         *, key: str, attempts: int = 2,
+                         prompt_text: str | None = None) -> dict:
     """调模型出计划，**解析失败自动重试 1 次**（DEV-P3a ③）。
 
     P3 实测：首次调用返回的行解析不出来 → 直接 400 给作者看；同一 prompt 重跑即成功。
@@ -401,10 +459,11 @@ def _plan_llm_with_retry(ctx: dict, templates: list[dict], hint: str,
     输出，落 `raw_ai["last"]` 用）。两者都是下划线私有键，调用方 pop 掉。
     """
     last_raw = ""
+    prompt = prompt_text if prompt_text is not None else _plan_prompt(
+        ctx, templates, hint, n_chapters, resident_quota, mode=mode)
     for i in range(1, attempts + 1):
-        last_raw = _ds_post(key, _plan_prompt(
-            ctx, templates, hint, n_chapters, resident_quota, mode=mode),
-            max_tokens=6000, on_usage=make_usage_cb("ds_plan")) or ""
+        last_raw = _ds_post(key, prompt,
+                            max_tokens=6000, on_usage=make_usage_cb("ds_plan")) or ""
         data = parse_json_loose(last_raw) or {}
         if _valid_lines(data.get("lines")):
             if i > 1:
@@ -420,20 +479,22 @@ def _record_plan_audit(db: Session, project_id: str, article_id: str, prompt_tex
                        ctx: dict, templates: list[dict], hint: str, mode: str,
                        account: dict, elapsed: float, *, status: str = "ok",
                        error: str | None = None, attempts: int | None = None,
-                       output_preview: str | None = None) -> None:
+                       output_preview: str | None = None,
+                       template_text: str | None = None) -> None:
     """篇规划上下文审计（feat/context-audit 多场景 · scene=plan）。
 
-    记录本次规划实际发出去的东西：完整 prompt / 作者口述 / 模板骨架 / 本书上下文 /
-    模型输出 / runtime（模型、耗时、重试次数、模板名、key_match 是否生效）。
+    记录本次规划实际发出去的东西：完整 prompt / 作者口述 / 模板参考（骨架+走法，
+    与实际注入一致）/ 本书上下文 / 模型输出 / runtime。
     默认 off 不落库；任何失败只 warning，绝不影响规划主流程。
     """
     try:
         from app.services import context_audit
         from app.services import plot_import as _pi
         model_name = _pi.GW_DS_MODEL if getattr(_pi, "GW_ACTIVE", False) else _pi.DS_MODEL
-        t_text = "\n".join(
-            f"· 《{t.get('name')}》 {t.get('logline') or ''}" for t in (templates or [])
-        ) or "（无匹配模板 → 自由规划）"
+        t_text = template_text if template_text is not None else (
+            "\n".join(f"· 《{t.get('name')}》 {t.get('logline') or ''}"
+                      for t in (templates or []))
+            or "（无匹配模板 → 自由规划）")
         ctx_text = "\n".join([
             f"篇名：{ctx.get('article_title') or '（未命名）'}",
             f"卷概要：{ctx.get('volume_summary') or '（无）'}",
@@ -452,7 +513,7 @@ def _record_plan_audit(db: Session, project_id: str, article_id: str, prompt_tex
         blocks = [
             _blk("plan_prompt", "篇规划 prompt（完整）", prompt_text, 1000),
             _blk("hint", "作者口述", hint or "", 1000),
-            _blk("templates", "检索到的模板骨架", t_text, 900,
+            _blk("templates", "检索到的模板（骨架 + 走法）", t_text, 900,
                  included=bool(templates), reason="" if templates else "无匹配模板"),
             _blk("plan_context", "本书上下文（卷/篇/角色/伏笔/前情结尾）", ctx_text, 800),
             _blk("plan_output", "模型输出", output_preview or "", 700,
@@ -500,14 +561,29 @@ def generate_plan(db: Session, project_id: str, article_id: str, *,
     active_count = sum(1 for c in chars_all if (c.status or "alive") == "alive")
     quota = resident_quota(active_count)
 
-    _t_plan = time.monotonic()
-    _plan_prompt_text = _plan_prompt(ctx, templates, hint, n_chapters, quota, mode=mode)
+    include_variants = bool(app_config.get(
+        db, app_config.KEY_PLAN_TEMPLATE_VARIANTS, True))
     try:
-        data = _plan_llm_with_retry(ctx, templates, hint, n_chapters, quota, mode, key=key)
+        variant_budget = int(app_config.get(
+            db, app_config.KEY_PLAN_TEMPLATE_BUDGET, PLAN_VARIANT_BUDGET_DEFAULT)
+            or PLAN_VARIANT_BUDGET_DEFAULT)
+    except (TypeError, ValueError):
+        variant_budget = PLAN_VARIANT_BUDGET_DEFAULT
+    _tpl_section = _template_section(templates, mode=mode,
+                                     include_variants=include_variants,
+                                     variant_budget=variant_budget)
+
+    _t_plan = time.monotonic()
+    _plan_prompt_text = _plan_prompt(ctx, templates, hint, n_chapters, quota, mode=mode,
+                                     template_section=_tpl_section)
+    try:
+        data = _plan_llm_with_retry(ctx, templates, hint, n_chapters, quota, mode, key=key,
+                                    prompt_text=_plan_prompt_text)
     except Exception as e:
         _record_plan_audit(db, project_id, article_id, _plan_prompt_text, ctx, templates,
                            hint, mode, account, time.monotonic() - _t_plan,
-                           status="error", error=f"{type(e).__name__}: {e}")
+                           status="error", error=f"{type(e).__name__}: {e}",
+                           template_text=_tpl_section)
         raise
     _plan_elapsed = time.monotonic() - _t_plan
     _plan_attempts = data.pop("_attempts", None)
@@ -517,11 +593,12 @@ def generate_plan(db: Session, project_id: str, article_id: str, *,
         _record_plan_audit(db, project_id, article_id, _plan_prompt_text, ctx, templates,
                            hint, mode, account, _plan_elapsed, status="error",
                            error="模型未输出有效行", attempts=_plan_attempts,
-                           output_preview=raw)
+                           output_preview=raw, template_text=_tpl_section)
         raise RuntimeError(f"计划生成失败：模型未输出有效行；raw 前 200 字: {raw[:200]!r}")
     _record_plan_audit(db, project_id, article_id, _plan_prompt_text, ctx, templates,
                        hint, mode, account, _plan_elapsed, status="ok",
-                       attempts=_plan_attempts, output_preview=raw)
+                       attempts=_plan_attempts, output_preview=raw,
+                       template_text=_tpl_section)
     # S2②：舞台切换判断（换地图/新舞台 → 新角色名额放宽 + 前 2 章先铺人）
     stage_change = bool(data.get("stage_change"))
 

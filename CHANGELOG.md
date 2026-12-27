@@ -14,6 +14,7 @@
 - **[CTX-AUDIT-4b] 审计页加采集档位开关**：`ContextAuditView.vue` 右上角新增「采集档位」下拉（off/meta/full），读写 `PUT /api/v1/config` 的 `debug.capture_prompts`，解决默认 off 导致生成后查不到记录的问题。
 - **[CTX-AUDIT-5] 审计记录运行时状态（思考/耗时/首字延迟/用量）**：`context_audits` 新增 `runtime` JSON 列（自动迁移）；`chapter.py` 收集思考过程（超 2 万字截断标记）、首字延迟 ttft_ms、总耗时 duration_ms、模型/供应商/状态（正常/失败/复读中断/未配置模型）/用量/去AI味扫描结果/错误信息并随审计落库；列表接口摘要带 status/model_name/duration_ms/ttft_ms，详情带完整 runtime；前端抽屉新增「生成状态」面板（思考过程可折叠查看）+ 列表页新增耗时/首字/状态列；单测 +2，全量 913 绿，前端 build 绿。
 - **[CTX-AUDIT-6] 上下文审计多场景接入（plan/character/ingest/discussion）**：`plan_crud.generate_plan` 记 scene=plan（完整 prompt/口述/模板骨架/上下文/模型输出/runtime，失败也记）；`plans.py` 原型候选端点记 scene=character（角色需求/query/3 候选）；`ingestion.py` 抽取记 scene=ingest（system/章节输入/JSON 输出/runtime）；`discussion.py` 项目商讨记 scene=discussion（builder 块 + 参考目录 + 本轮提问 + runtime）；单测 +4，全量 917 绿；交接文档 `.flow/docs/handoff-context-audit-20261227.md`。
+- **[FIX-PLAN-TPL] 篇规划模板注入走法概要（fix/plan-template-content A）**：`plan_crud._plan_prompt` 不再只送骨架节拍名——新增 `_template_blocks_text`/`_template_section` 按 phase/beat 附上 variants 的 `desc` 起承转合走法（每 beat 最多 2 条，每模板默认 ≤1800 字、超出截断标注，不送整坨 JSON）；配置键 `plan.template_variants`（默认开）/ `plan.template_variants_chars`（默认 1800）；`generate_plan` 的 prompt 与审计 scene=plan 的 `templates` 块共用同一份实际发送文本；单测 +5。
 
 ## 2026-10-15
 
