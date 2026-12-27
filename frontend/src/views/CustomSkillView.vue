@@ -38,6 +38,14 @@
             </el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="适用题材" width="140">
+          <template #default="{ row }">
+            <template v-if="row.genres && row.genres.length">
+              <el-tag v-for="g in row.genres" :key="g" size="small" effect="plain" class="sk-tag">{{ g }}</el-tag>
+            </template>
+            <span v-else class="muted">全部题材</span>
+          </template>
+        </el-table-column>
         <el-table-column label="分类 / 优先级" width="150">
           <template #default="{ row }">
             <el-tag size="small" effect="plain">{{ row.category || '通用' }}</el-tag>
@@ -93,6 +101,18 @@
             <el-option v-for="t in triggers" :key="t.v" :label="t.l" :value="t.v" />
           </el-select>
           <span class="sk-hint">all=全部阶段；也可单独指定 chapter / discussion / memory / parse</span>
+        </el-form-item>
+        <el-form-item label="适用题材">
+          <el-select
+            v-model="form.genres"
+            multiple
+            clearable
+            placeholder="不选 = 全部题材通用"
+            style="width: 420px"
+          >
+            <el-option v-for="g in genreOptions" :key="g" :label="g" :value="g" />
+          </el-select>
+          <span class="sk-hint">留空 = 全部题材通用；选了则只在项目题材匹配时注入</span>
         </el-form-item>
         <el-form-item label="分类">
           <el-select v-model="form.category" style="width: 200px">
@@ -158,6 +178,8 @@ const categories = [
   { v: '口吻', l: '口吻（互斥）' },
 ]
 
+const genreOptions = ['玄幻', '仙侠', '高武', '历史', '都市', '悬疑', '科幻', '言情', '武侠', '其他']
+
 const keyword = ref('')
 const trigger = ref('')
 const enabledOnly = ref(false)
@@ -173,6 +195,7 @@ const emptyForm = () => ({
   trigger: 'all',
   enabled: true,
   tags: [],
+  genres: [],
   category: '通用',
   priority: 100,
 })
@@ -213,6 +236,7 @@ function openEdit(row) {
     trigger: row.trigger || 'all',
     enabled: !!row.enabled,
     tags: Array.isArray(row.tags) ? [...row.tags] : [],
+    genres: Array.isArray(row.genres) ? [...row.genres] : [],
     category: row.category || '通用',
     priority: row.priority ?? 100,
   })

@@ -19,6 +19,7 @@
           <el-icon class="ov-ic"><Files /></el-icon>
           <h2 class="ov-title">{{ novel.name }}</h2>
           <el-tag v-if="novel.genre" size="small" effect="plain">{{ novel.genre }}</el-tag>
+          <el-button class="ov-edit-btn" text type="primary" :loading="detecting" @click="redetectGenre">重新识别题材</el-button>
           <el-button class="ov-edit-btn" text type="primary" :icon="Edit" @click="startEdit('novel', novel.id, novel.summary)">编辑</el-button>
         </div>
         <div class="ov-summary">
@@ -95,7 +96,7 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Edit, Files, Notebook, Collection, Refresh } from '@element-plus/icons-vue'
 import { useProjectStore } from '@/store/project'
 import { projectApi } from '@/api/projects'
@@ -106,6 +107,37 @@ const store = useProjectStore()
 const novel = computed(() => store.currentNovel)
 const volumes = computed(() => store.structure.volumes || [])
 const refreshing = ref(false)
+const detecting = ref(false)
+
+async function redetectGenre() {
+  const id = store.currentNovelId
+  if (!id) return
+  detecting.value = true
+  try {
+    const res = await projectApi.detectGenreForProject(id)
+    const names = (res.setting_templates || []).map((t) => t.name).join('、')
+    const msg = `识别结果：${res.genre}${res.reason ? '（' + res.reason + '）' : ''}`
+      + (names ? `\n将绑定设定模板：${names}` : '\n（无匹配设定模板）')
+      + (res.current_genre && res.current_genre !== res.genre
+        ? `\n当前题材：${res.current_genre}` : '')
+    try {
+      await ElMessageBox.confirm(msg, '重新识别题材', {
+        confirmButtonText: '应用', cancelButtonText: '取消', type: 'info',
+      })
+    } catch {
+      return
+    }
+    await projectApi.update(id, { genre: res.genre })
+    await projectApi.updateSettings(id, res.setting_template_ids || [])
+    const n = store.novels.find((x) => x.id === id)
+    if (n) n.genre = res.genre
+    ElMessage.success(`已应用题材：${res.genre}`)
+  } catch (e) {
+    ElMessage.error('识别失败：' + (e?.message || '未知错误'))
+  } finally {
+    detecting.value = false
+  }
+}
 
 async function refreshOverview() {
   const projectId = store.currentNovelId
