@@ -25,8 +25,11 @@ class _OkAdapter:
         pass
 
     def stream_dual(self, *_a, **_kw):
+        yield ("thinking", "先想想这一章的走向。")
         yield ("content", "山门外雾气未散。")
-        yield ("content", "少年握紧木牌，一步一步走上石阶。" * 15)
+        yield ("content", "少年握紧木牌，一步一步走上石阶。")
+        yield ("content", "石阶尽头是两扇斑驳的朱门。")
+        yield ("content", "门内传来钟声，惊起檐下一群灰雀。")
 
     def stream(self, *_a, **_kw):
         yield ("content", "山门外雾气未散。")
@@ -134,6 +137,15 @@ def test_meta_capture_records_audit_and_trace_id(test_db, fake_ok):
     assert var.metrics.get("trace_id") == done["trace_id"]
     assert var.metrics.get("batch_id") == "batch-xyz"
     assert done["audit_id"] == row.id
+
+    # 运行时状态：模型/状态/耗时/首字延迟/思考过程
+    rt = row.runtime
+    assert rt is not None
+    assert rt["status"] == "ok" and rt["model_name"] == "fake"
+    assert rt["duration_ms"] >= 0 and rt["ttft_ms"] is not None
+    assert "先想想这一章的走向" in rt["thinking"]
+    assert rt["thinking_chars"] == len(rt["thinking"])
+    assert rt["word_count"] > 0
 
     # 该章对话线程里推了一张「上下文参考」卡片，点击可打开审计详情
     card = (test_db.query(DiscussionMessageORM)

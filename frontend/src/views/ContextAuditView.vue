@@ -48,6 +48,18 @@
           <template #default="{ row }">{{ row.included_count }} / {{ row.dropped_count }}</template>
         </el-table-column>
         <el-table-column label="字数" prop="total_chars" width="86" />
+        <el-table-column label="耗时" width="86">
+          <template #default="{ row }">{{ fmtSec(row.duration_ms) }}</template>
+        </el-table-column>
+        <el-table-column label="首字" width="86">
+          <template #default="{ row }">{{ fmtSec(row.ttft_ms) }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="92">
+          <template #default="{ row }">
+            <el-tag v-if="row.status" size="small" :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag>
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
         <el-table-column label="采集档" prop="capture_level" width="86" />
         <el-table-column label="trace_id" prop="trace_id" min-width="120" />
         <el-table-column label="批次" prop="batch_id" width="150" show-overflow-tooltip />
@@ -117,6 +129,16 @@ const sceneLabel = (s) => ({
   chapter: '章节生成', discussion: '剧情商讨', plan: '篇规划',
   character: '角色创建', ingest: '写后摄取',
 }[s] || s || '-')
+
+const statusLabel = (s) => ({
+  ok: '正常', error: '失败', repetition_stopped: '复读中断', no_model: '未配置模型',
+}[s] || s || '-')
+
+const statusType = (s) => ({
+  ok: 'success', error: 'danger', repetition_stopped: 'warning', no_model: 'info',
+}[s] || 'info')
+
+const fmtSec = (ms) => (ms === null || ms === undefined ? '-' : `${(ms / 1000).toFixed(1)}s`)
 
 const fmtTime = (s) => {
   if (!s) return '-'

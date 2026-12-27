@@ -24,6 +24,41 @@
         <span v-if="detail.budget_level">预算档：{{ detail.budget_level }}</span>
         <span>{{ fmtTime(detail.created_at) }}</span>
       </div>
+      <div v-if="rt" class="ca-runtime">
+        <div class="ca-rt-title">生成状态</div>
+        <div class="ca-rt-grid">
+          <div class="ca-rt-item">
+            <span class="ca-rt-label">模型</span>{{ rt.model_name || '-' }}
+            <span v-if="rt.vendor" class="ca-rt-sub">（{{ rt.vendor }}）</span>
+          </div>
+          <div class="ca-rt-item">
+            <span class="ca-rt-label">状态</span>
+            <el-tag size="small" :type="statusType(rt.status)">{{ statusLabel(rt.status) }}</el-tag>
+          </div>
+          <div class="ca-rt-item"><span class="ca-rt-label">总耗时</span>{{ fmtMs(rt.duration_ms) }}</div>
+          <div class="ca-rt-item"><span class="ca-rt-label">首字延迟</span>{{ fmtMs(rt.ttft_ms) }}</div>
+          <div class="ca-rt-item"><span class="ca-rt-label">正文</span>{{ rt.word_count ?? '-' }} 字</div>
+          <div class="ca-rt-item">
+            <span class="ca-rt-label">思考</span>{{ rt.enable_thinking ? '开' : '关' }} · {{ rt.thinking_chars || 0 }} 字
+          </div>
+          <div v-if="rt.usage" class="ca-rt-item">
+            <span class="ca-rt-label">用量</span>输入 {{ rt.usage.prompt_tokens ?? rt.usage.input_tokens ?? '-' }} /
+            输出 {{ rt.usage.completion_tokens ?? rt.usage.output_tokens ?? '-' }}{{ rt.usage.estimated ? '（估算）' : '' }}
+          </div>
+          <div v-if="rt.scan" class="ca-rt-item">
+            <span class="ca-rt-label">去AI味扫描</span>得分 {{ rt.scan.score ?? '-' }} · 问题 {{ rt.scan.issues ?? 0 }} 条
+          </div>
+        </div>
+        <div v-if="rt.error" class="ca-rt-error">错误：{{ rt.error }}</div>
+        <div v-if="rt.thinking" class="ca-think-box">
+          <el-collapse>
+            <el-collapse-item :title="`思考过程（${rt.thinking_chars} 字${rt.thinking_cut ? '，已截断' : ''}）`" name="think">
+              <pre class="ca-block-content">{{ rt.thinking }}</pre>
+            </el-collapse-item>
+          </el-collapse>
+        </div>
+        <div v-else class="ca-rt-nothink">本次没有思考输出（未开启思考或模型未返回）</div>
+      </div>
       <div v-if="detail.capture_level !== 'full'" class="ca-tip">
         当前为 meta 档：只记录了块名 / 字数 / 是否裁剪，未保存正文。把配置 debug.capture_prompts 设为 full 才能看到每块原文。
       </div>
@@ -53,7 +88,7 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { contextAuditApi } from '@/api/contextAudit'
 
 const props = defineProps({
@@ -66,11 +101,25 @@ const loading = ref(false)
 const error = ref('')
 const detail = ref(null)
 const openKeys = ref([])
+const rt = computed(() => detail.value?.runtime || null)
 
 const sceneLabel = (s) => ({
   chapter: '章节生成', discussion: '剧情商讨', plan: '篇规划',
   character: '角色创建', ingest: '写后摄取',
 }[s] || s || '-')
+
+const statusLabel = (s) => ({
+  ok: '正常', error: '失败', repetition_stopped: '复读中断', no_model: '未配置模型',
+}[s] || s || '-')
+
+const statusType = (s) => ({
+  ok: 'success', error: 'danger', repetition_stopped: 'warning', no_model: 'info',
+}[s] || 'info')
+
+const fmtMs = (ms) => {
+  if (ms === null || ms === undefined) return '-'
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)} 秒` : `${ms} 毫秒`
+}
 
 const fmtTime = (s) => {
   if (!s) return '-'
@@ -111,6 +160,18 @@ watch(
   background: #fdf6ec; border: 1px solid #f5dab1; border-radius: 6px;
 }
 .ca-blocks { margin-top: 10px; }
+.ca-runtime {
+  margin: 10px 0 4px; padding: 10px 12px; background: #f7f9fc;
+  border: 1px solid var(--el-border-color-lighter); border-radius: 8px;
+}
+.ca-rt-title { font-size: 13px; font-weight: 600; color: #303133; margin-bottom: 8px; }
+.ca-rt-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; font-size: 12px; color: #303133; }
+.ca-rt-item { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ca-rt-label { color: #909399; flex-shrink: 0; }
+.ca-rt-sub { color: #a8abb2; }
+.ca-rt-error { margin-top: 8px; font-size: 12px; color: #f56c6c; white-space: pre-wrap; word-break: break-word; }
+.ca-rt-nothink { margin-top: 8px; font-size: 12px; color: #c0c4cc; font-style: italic; }
+.ca-think-box { margin-top: 8px; }
 .ca-block-head { display: flex; align-items: center; gap: 8px; width: 100%; overflow: hidden; }
 .ca-block-title { font-weight: 600; font-size: 13px; color: #303133; flex-shrink: 0; }
 .ca-block-key { font-size: 11px; color: #a8abb2; font-family: monospace; flex-shrink: 0; }

@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 LEVELS = ("off", "meta", "full")
 SCENES = ("chapter", "discussion", "plan", "character", "ingest")
 MAX_BLOCK_CHARS = 8000
+MAX_THINKING_CHARS = 20000
 DEFAULT_KEEP = 200
 
 
@@ -65,6 +66,18 @@ def _sanitize_block(b: dict, level: str) -> dict:
     return out
 
 
+def _sanitize_runtime(rt: dict | None) -> dict | None:
+    """运行时状态归一化：思考过程超长截断并标记（审计表只在调试采集开启时落库）。"""
+    if not rt:
+        return None
+    out = dict(rt)
+    think = out.get("thinking")
+    if isinstance(think, str) and len(think) > MAX_THINKING_CHARS:
+        out["thinking"] = think[:MAX_THINKING_CHARS]
+        out["thinking_cut"] = True
+    return out
+
+
 def _cleanup(db: Session, project_id: str, keep: int) -> int:
     """只保留该项目最近 keep 条，返回删除条数。"""
     stale = (
@@ -85,10 +98,12 @@ def record(db: Session, *, project_id: str, blocks: list[dict], scene: str = "ch
            article_id: str | None = None, chapter_id: str | None = None,
            chapter_no: int | None = None, trace_id: str | None = None,
            batch_id: str | None = None, budget_level: str | None = None,
-           total_chars: int | None = None, level: str | None = None) -> str | None:
+           total_chars: int | None = None, level: str | None = None,
+           runtime: dict | None = None) -> str | None:
     """落一条上下文审计，返回审计 id；off 档或失败返回 None。
 
     `blocks` 每项至少含 key/title/priority/chars/included/truncated/reason/content。
+    `runtime`：本次生成的运行时状态（模型/状态/耗时/首字延迟/思考过程/用量/错误）。
     `level` 不传时读配置 `debug.capture_prompts`。
     """
     lvl = (level or capture_level(db) or "off").strip().lower()
@@ -113,6 +128,7 @@ def record(db: Session, *, project_id: str, blocks: list[dict], scene: str = "ch
             budget_level=budget_level,
             total_chars=int(total_chars or 0),
             blocks=clean,
+            runtime=_sanitize_runtime(runtime),
             created_at=datetime.now(timezone.utc).replace(tzinfo=None),
         )
         db.add(row)
@@ -131,6 +147,7 @@ def record(db: Session, *, project_id: str, blocks: list[dict], scene: str = "ch
 
 def _to_summary(row: ContextAuditORM) -> dict:
     blocks = row.blocks or []
+    rt = row.runtime or {}
     return {
         "id": row.id,
         "project_id": row.project_id,
@@ -146,6 +163,11 @@ def _to_summary(row: ContextAuditORM) -> dict:
         "block_count": len(blocks),
         "included_count": sum(1 for b in blocks if b.get("included", True)),
         "dropped_count": sum(1 for b in blocks if not b.get("included", True)),
+        # 运行时摘要（列表页展示用；完整 runtime 在详情接口里）
+        "status": rt.get("status"),
+        "model_name": rt.get("model_name"),
+        "duration_ms": rt.get("duration_ms"),
+        "ttft_ms": rt.get("ttft_ms"),
         "created_at": row.created_at.isoformat() if row.created_at else None,
     }
 
@@ -181,4 +203,5 @@ def get_audit(db: Session, audit_id: str) -> dict | None:
         return None
     out = _to_summary(row)
     out["blocks"] = row.blocks or []
+    out["runtime"] = row.runtime or None
     return out

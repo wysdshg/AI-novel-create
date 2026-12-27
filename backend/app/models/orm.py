@@ -1199,4 +1199,6 @@ class ContextAuditORM(Base):
     budget_level: Mapped[str | None] = mapped_column(String(16), nullable=True)
     total_chars: Mapped[int] = mapped_column(Integer, default=0)
     blocks: Mapped[list] = mapped_column(JSON, default=list)
+    # 生成运行时状态（CTX-AUDIT-5）：模型/状态/耗时/首字延迟/思考过程/用量/错误等，调试排查用
+    runtime: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)

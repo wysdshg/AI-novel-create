@@ -469,7 +469,7 @@ def generate_chapter(project_id: str, body: GenerateRequest, db: Session = Depen
         # 使「前端看到的那次生成」↔「后台日志」↔「用量明细」三者可以互相对上。
         _trace_id = uuid.uuid4().hex[:12]
 
-        def _record_audit(ch_id: str | None = None) -> str | None:
+        def _record_audit(ch_id: str | None = None, runtime: dict | None = None) -> str | None:
             """把本次生成的上下文审计落库（独立 try；off 档 record 直接返回 None，不写库）。
 
             成功落库且有章节归属时，再往该章对话线程推一张「上下文参考」卡片（meta.type=context_audit），
@@ -492,6 +492,7 @@ def generate_chapter(project_id: str, body: GenerateRequest, db: Session = Depen
                     chapter_no=chapter_no, trace_id=_trace_id, batch_id=body.batch_id,
                     budget_level=(ctx_meta.get("budget") or {}).get("level"),
                     total_chars=ctx_meta.get("total_chars"),
+                    runtime=runtime,
                 )
                 if aid and ch_id:
                     try:
@@ -508,15 +509,51 @@ def generate_chapter(project_id: str, body: GenerateRequest, db: Session = Depen
                 logger.warning(f"[generate_chapter] 上下文审计落库失败（不影响生成）: {type(e).__name__}: {e}")
                 return None
 
+        def _runtime_dict() -> dict:
+            """本次生成的运行时状态（CTX-AUDIT-5）：模型/状态/耗时/首字延迟/思考过程/用量/错误。"""
+            think_text = "".join(_think_all)
+            now = time.time()
+            if not use_model:
+                status = "no_model"
+            elif error_notes:
+                status = "error"
+            elif loop_stopped:
+                status = "repetition_stopped"
+            else:
+                status = "ok"
+            rt = {
+                "model_name": getattr(default, "model_name", None),
+                "vendor": getattr(default, "vendor", None),
+                "model_id": getattr(default, "id", None),
+                "enable_thinking": bool(_want_thinking),
+                "status": status,
+                "duration_ms": int((now - _t0) * 1000),
+                "ttft_ms": int((_t_first_token - _t0) * 1000) if _t_first_token else None,
+                "word_count": len(full or ""),
+                "thinking": think_text,
+                "thinking_chars": len(think_text),
+                "error": "; ".join(error_notes) or None,
+                "repetition_stopped": bool(loop_stopped),
+                "usage": getattr(adapter, "last_usage", None) if adapter is not None else None,
+            }
+            if isinstance(report, dict):
+                rt["scan"] = {"score": report.get("score"),
+                              "issues": len(report.get("issues") or [])}
+            return rt
+
         # 这几个变量只在 use_model 分支内被赋值；先置 None，保证留档/计量时能安全取用
         report = None
         _temp = None
         adapter = None
+        _think_all: list[str] = []       # 完整思考过程（只进审计 runtime，不进正文）
+        _t_first_token = None            # 首个正文 chunk 到达时间（算首字延迟）
+        _want_thinking = False           # 本次实际是否请求了思考
         yield sse_event("start", {"chapter_no": chapter_no})
         yield sse_event("context", ctx_meta)
         if ctx_meta.get("refs_loaded_extra"):
             yield sse_event("refs", {"loaded": ctx_meta["refs_loaded_extra"]})
         content_parts = []
+        full = ""
         # 错误/占位提示只用于**推给前端展示**，绝不进入 content_parts——
         # 否则会被拼进正文落库，错误文案变成小说内容（问题 1.2，2026-09-10 复核仍是活 bug）。
         error_notes: list[str] = []
@@ -631,6 +668,7 @@ def generate_chapter(project_id: str, body: GenerateRequest, db: Session = Depen
                 # 🔴 绝不能用 openai_compat 的 stream_with_thinking：它有 reasoning→正文兜底，
                 # 中文思考的模型一旦命中就把思考当正文落库（2026-09-09 老坑）。
                 _dual = getattr(adapter, "stream_dual", None) or getattr(adapter, "stream_with_thinking", None)
+                _want_thinking = bool(want_thinking)
                 if _dual is not None:
                     gen = _dual(
                         messages,
@@ -652,15 +690,18 @@ def generate_chapter(project_id: str, body: GenerateRequest, db: Session = Depen
                 _think_sent_at = time.time()
                 try:
                     for kind, delta in gen:
-                        # 🔴 reasoning 只推前端，绝不进正文、绝不落库
+                        # 🔴 reasoning 只推前端 + 仅进审计 runtime（调试用），绝不进正文
                         if kind == "thinking":
                             _think_buf.append(delta)
+                            _think_all.append(delta)
                             if len(_think_buf) >= 40 or (time.time() - _think_sent_at) >= 3.0:
                                 yield sse_event("thinking", {"text": "".join(_think_buf)})
                                 _think_buf.clear()
                                 _think_sent_at = time.time()
                             continue
                         if guard.feed(delta):
+                            if _t_first_token is None:
+                                _t_first_token = time.time()
                             content_parts.append(delta)
                             yield sse_event("chunk", {"text": delta})
                         else:
@@ -724,7 +765,7 @@ def generate_chapter(project_id: str, body: GenerateRequest, db: Session = Depen
         # 重新生成场景直接跳过落库，提示用户先配置模型。
         if not use_model and body.chapter_id:
             yield sse_event("chunk", {"text": "\n\n[未配置可用模型，已保留原章节正文。请在「模型配置」中添加并设为默认后重试]"})
-            _record_audit()
+            _record_audit(runtime=_runtime_dict())
             yield sse_event("done", {"chapter_id": body.chapter_id, "word_count": 0})
             return
 
@@ -735,7 +776,7 @@ def generate_chapter(project_id: str, body: GenerateRequest, db: Session = Depen
         can_save, block_reason = _can_persist(full, error_notes)
         if not can_save:
             yield sse_event("error", {"message": block_reason})
-            _record_audit()
+            _record_audit(runtime=_runtime_dict())
             yield sse_event("done", {"chapter_id": body.chapter_id, "word_count": 0, "saved": False})
             return
 
@@ -786,7 +827,7 @@ def generate_chapter(project_id: str, body: GenerateRequest, db: Session = Depen
                 )
         yield sse_event("saved", {"chapter_id": chapter.id, "word_count": chapter.word_count})
         # 上下文审计落库（按 trace_id 与版本留档 / 用量日志对齐；默认 off 时不写库）
-        _audit_id = _record_audit(chapter.id)
+        _audit_id = _record_audit(chapter.id, runtime=_runtime_dict())
 
         # ── Phase 4.1 最小 eval：把本次生成留档为一个「版本」 ──
         # 目的：让「改了配置之后是变好还是变坏」可被回答 ——

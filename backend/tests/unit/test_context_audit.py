@@ -107,3 +107,25 @@ def test_record_swallows_errors(test_db):
 
 def test_get_audit_missing_returns_none(test_db):
     assert ca.get_audit(test_db, "nope") is None
+
+
+def test_runtime_saved_and_thinking_capped(test_db):
+    app_config.set_value(test_db, app_config.KEY_AUDIT_CAPTURE, "meta")
+    long_think = "思" * (ca.MAX_THINKING_CHARS + 10)
+    aid = ca.record(test_db, project_id="p1", blocks=[], runtime={
+        "status": "ok", "model_name": "m1", "duration_ms": 1200, "ttft_ms": 300,
+        "thinking": long_think, "thinking_chars": len(long_think),
+    })
+    detail = ca.get_audit(test_db, aid)
+    rt = detail["runtime"]
+    assert rt["model_name"] == "m1" and rt["duration_ms"] == 1200 and rt["ttft_ms"] == 300
+    assert len(rt["thinking"]) == ca.MAX_THINKING_CHARS and rt["thinking_cut"] is True
+    items = ca.list_audits(test_db, "p1")["items"]
+    assert items[0]["status"] == "ok"
+    assert items[0]["duration_ms"] == 1200 and items[0]["ttft_ms"] == 300
+
+
+def test_runtime_none_by_default(test_db):
+    app_config.set_value(test_db, app_config.KEY_AUDIT_CAPTURE, "meta")
+    aid = ca.record(test_db, project_id="p1", blocks=[])
+    assert ca.get_audit(test_db, aid)["runtime"] is None
