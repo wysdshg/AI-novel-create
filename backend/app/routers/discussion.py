@@ -493,6 +493,7 @@ def chat(
             sys_prompt, ctx_meta = build_discussion_system(
                 gen_db, project_id, chapter_id=chapter_id, query_text=_latest_user
             )
+            ctx_meta.pop("audit_blocks", None)   # 审计块正文不进 SSE
             yield sse_event("context", ctx_meta)
         except Exception as e:  # noqa: BLE001
             logger.warning(f"[discussion/chat] 上下文组装失败，降级: {e}")

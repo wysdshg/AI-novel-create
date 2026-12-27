@@ -428,6 +428,9 @@ def generate_chapter(project_id: str, body: GenerateRequest, db: Session = Depen
         ]
         ctx_meta = {"error": str(e)[:200]}
 
+    # 上下文审计块（含块正文）不进 SSE：仅留给审计录制器，避免 ctx 事件体积暴涨
+    _audit_blocks = ctx_meta.pop("audit_blocks", None)
+
     # 模型选择：统一走 model_crud.resolve_model（Phase 3.4）。
     # ⚠️ 原先这里是 `db.query(ModelConfigORM).filter_by(id=body.model_id).first()`——**绕过了
     # active 校验**，前端若提交一个已停用的 model_id 就会拿它去真实调用并失败；

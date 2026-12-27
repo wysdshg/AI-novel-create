@@ -58,6 +58,7 @@ class BudgetPlan:
     used_chars: int = 0
     budget: int = 0
     level: str = "standard"
+    source: list[Block] = field(default_factory=list)      # 裁剪前的候选块（不进 debug/SSE，供审计用）
 
     def render(self) -> str:
         parts = []
@@ -74,12 +75,53 @@ class BudgetPlan:
             "used": self.used_chars,
             "usage_pct": round(self.used_chars / self.budget * 100, 1) if self.budget else 0,
             "kept": [
-                {"key": b.key, "chars": b.size, "priority": b.priority}
+                {"key": b.key, "title": b.title, "chars": b.size, "priority": b.priority}
                 for b in sorted(self.blocks, key=lambda x: -x.priority)
             ],
             "truncated": self.truncated,
             "dropped": self.dropped,
         }
+
+    def audit_blocks(self, system_blocks: list[Block] | None = None) -> list[dict]:
+        """结构化块列表，供上下文审计 `context_audit.record` 使用（不进 debug / SSE）。
+
+        每项：key / title / priority / chars / included / truncated / reason / content。
+        - system_blocks：拼进 system 的块（底线提示词 / SKILL / 条目库 / 去 AI 味），恒为 included；
+        - plan.blocks：裁剪后实际保留的块（content 为截断后的文本，truncated 标记是否被截）；
+        - plan.dropped：被整块丢弃的块（included=False，content 取原始候选块，meta 档由录制器剥离）。
+        """
+        out: list[dict] = []
+        for b in (system_blocks or []):
+            if not (b.content or "").strip():
+                continue
+            out.append({
+                "key": b.key, "title": b.title, "priority": b.priority,
+                "chars": b.size, "included": True, "truncated": False,
+                "reason": "", "content": b.content,
+            })
+        trunc_keys = {t.get("key") for t in self.truncated}
+        for b in sorted(self.blocks, key=lambda x: (x.order, -x.priority)):
+            out.append({
+                "key": b.key, "title": b.title, "priority": b.priority,
+                "chars": b.size, "included": True,
+                "truncated": b.key in trunc_keys,
+                "reason": "超预算截断" if b.key in trunc_keys else "",
+                "content": b.content,
+            })
+        kept_keys = {b.key for b in self.blocks}
+        for d in self.dropped:
+            src = next((b for b in self.source
+                        if b.key == d.get("key") and b.key not in kept_keys), None)
+            out.append({
+                "key": d.get("key") or "",
+                "title": d.get("title") or (src.title if src else ""),
+                "priority": src.priority if src else 0,
+                "chars": d.get("chars") or (src.size if src else 0),
+                "included": False, "truncated": False,
+                "reason": d.get("reason") or "",
+                "content": src.content if src else "",
+            })
+        return out
 
 
 def _truncate_at_boundary(text: str, limit: int) -> str:
@@ -106,7 +148,7 @@ def plan_budget(blocks: list[Block], level: str = "standard") -> BudgetPlan:
     4. 全程记录取舍，供 debug 输出。
     """
     budget = BUDGET_LEVELS.get(level, BUDGET_LEVELS["standard"])
-    plan = BudgetPlan(budget=budget, level=level)
+    plan = BudgetPlan(budget=budget, level=level, source=list(blocks))
 
     ordered = sorted(blocks, key=lambda b: (not b.required, -b.priority))
     used = 0
@@ -122,7 +164,8 @@ def plan_budget(blocks: list[Block], level: str = "standard") -> BudgetPlan:
 
         remaining = budget - used
         if remaining <= 0:
-            plan.dropped.append({"key": b.key, "chars": b.size, "reason": "预算已耗尽"})
+            plan.dropped.append({"key": b.key, "title": b.title, "chars": b.size,
+                                 "reason": "预算已耗尽"})
             continue
 
         if b.size <= remaining:
@@ -136,7 +179,8 @@ def plan_budget(blocks: list[Block], level: str = "standard") -> BudgetPlan:
             note = f"\n…（本段因上下文预算限制已截断，原长 {b.size} 字符）"
             if len(cut) + len(note) <= remaining:
                 cut += note
-            plan.truncated.append({"key": b.key, "from": b.size, "to": len(cut)})
+            plan.truncated.append({"key": b.key, "title": b.title,
+                                   "from": b.size, "to": len(cut)})
             plan.blocks.append(Block(
                 key=b.key, title=b.title, content=cut,
                 priority=b.priority, order=b.order,
@@ -145,7 +189,7 @@ def plan_budget(blocks: list[Block], level: str = "standard") -> BudgetPlan:
             used += len(cut)
         else:
             plan.dropped.append({
-                "key": b.key, "chars": b.size,
+                "key": b.key, "title": b.title, "chars": b.size,
                 "reason": f"剩余额度 {remaining} 不足最小保留量 {b.min_chars or b.size}",
             })
 
