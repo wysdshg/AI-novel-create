@@ -382,6 +382,8 @@ class CustomSkillORM(Base):
     trigger: Mapped[str | None] = mapped_column(String(120), nullable=True)  # discussion | chapter | memory | parse | all
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     tags: Mapped[list] = mapped_column(JSON, default=list)
+    # 适用题材（feat/genre-system）：空列表 = 全部题材通用；非空按规范题材/家族门控
+    genres: Mapped[list] = mapped_column(JSON, default=list)
     # ---- 调度控制（防止多个 SKILL 相互打架）----
     # category：同一分类内互斥，只有 priority 最高的一个生效；跨分类可叠加。
     #   风格 / 结构 / 禁忌 / 口吻 / 通用

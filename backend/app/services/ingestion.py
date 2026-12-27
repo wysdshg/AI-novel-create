@@ -429,7 +429,14 @@ def ingest_chapter(
     m = _pick_model(db)
     if m is not None and extract:
         sys_parts = [EXTRACT_SYSTEM]
-        skill_block = skill_dispatch.build_block(db, "memory")
+        _proj_genre = None
+        try:
+            from app.models.orm import ProjectORM
+            _pp = db.query(ProjectORM).filter_by(id=project_id).first()
+            _proj_genre = getattr(_pp, "genre", None)
+        except Exception:  # noqa: BLE001
+            pass
+        skill_block = skill_dispatch.build_block(db, "memory", genre=_proj_genre)
         if skill_block:
             sys_parts.append(skill_block)
         # 超长正文截首尾，中间大段打斗描写对抽取贡献有限

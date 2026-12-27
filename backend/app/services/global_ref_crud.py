@@ -236,15 +236,12 @@ def inject_scales(db: Session, *, kind: str, category: str | None = None,
 # ---------------------------------------------------------------------------
 # E4 写作注入（docs/03 阶段E：尺度 + 通用词候选，builder.py 拼 system 时调用）
 # ---------------------------------------------------------------------------
-# 项目 genre 取值来自前端新建对话框（玄幻/都市/悬疑/历史/科幻/言情/武侠/其他），
-# 条目库 genre 池是（仙侠/历史/高武/通用）——两套词表不一致，这里做家族映射：
-# 修真家族（玄幻/仙侠/武侠）→ 仙侠池；历史 → 历史池；其余题材只吃通用池。
-# inject_* 本就会把「通用」并入（genre.in_([genre, "通用"])），此处只补家族归属。
-_GENRE_FAMILY = {"玄幻": "仙侠", "仙侠": "仙侠", "武侠": "仙侠", "高武": "高武", "历史": "历史"}
-
-
+# 题材 → 条目库池的映射统一收口到 app.services.genre（feat/genre-system）：
+# 修真家族（玄幻/仙侠/武侠）→ 仙侠池；历史（含架空历史）→ 历史池；高武 → 高武池；
+# 其余题材只吃通用池。inject_* 本就会把「通用」并入（genre.in_([genre, "通用"])）。
 def _resolve_pool_genre(genre: str | None) -> str:
-    return _GENRE_FAMILY.get((genre or "").strip(), "通用")
+    from app.services import genre as genre_svc
+    return genre_svc.pool_genre(genre)
 
 
 def _scale_line(r) -> str:

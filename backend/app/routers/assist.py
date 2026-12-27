@@ -65,7 +65,8 @@ def scan_chapter(project_id: str, chapter_id: str, db: Session = Depends(get_ses
 # ===========================================================================
 
 @router.get("/skills/dispatch")
-def skill_dispatch_explain(trigger: str = "chapter", db: Session = Depends(get_session)):
+def skill_dispatch_explain(trigger: str = "chapter", genre: Optional[str] = None,
+                           db: Session = Depends(get_session)):
     """当前 trigger 下哪些 SKILL 会生效、哪些被同类更高优先级的挤掉。
 
     「为什么我写的技能没起作用」是这类系统最常见的困惑，
@@ -74,7 +75,7 @@ def skill_dispatch_explain(trigger: str = "chapter", db: Session = Depends(get_s
     if trigger not in skill_dispatch.VALID_TRIGGERS:
         raise HTTPException(status_code=400,
                             detail=f"trigger 必须是 {skill_dispatch.VALID_TRIGGERS} 之一")
-    return ok(skill_dispatch.explain(db, trigger))
+    return ok(skill_dispatch.explain(db, trigger, genre=genre))
 
 
 @router.post("/skills/seed")
