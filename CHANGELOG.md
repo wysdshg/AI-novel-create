@@ -13,6 +13,7 @@
 - **[CTX-AUDIT-4] 前端审计面板 + 查询接口（feat/context-audit 第 4 步）**：后端新增 `routers/context_audit.py`（`GET /projects/{pid}/context-audits` 列表过滤分页、`GET /context-audits/{aid}` 详情）并挂载到 main.py；`chapter.py` 的 `_record_audit` 返回审计 id，落库成功且已保存章节时往该章对话线程推 `meta.type=context_audit` 的「上下文参考」卡片，`done` 事件带 `audit_id`；前端新增 `ContextAuditDrawer.vue`（按块折叠：注入/截断/丢弃标签 + 字数 + 展开看原文）、`ContextAuditView.vue` 全局审计页（场景筛选 + 分页 + 查看）、`api/contextAudit.js`、`ChatPanel.vue` 参考卡片分支、`ChatView.vue` 抽屉接线、路由 `context-audit` + 侧栏入口；单测 +3，全量 911 绿，前端 build 绿。
 - **[CTX-AUDIT-4b] 审计页加采集档位开关**：`ContextAuditView.vue` 右上角新增「采集档位」下拉（off/meta/full），读写 `PUT /api/v1/config` 的 `debug.capture_prompts`，解决默认 off 导致生成后查不到记录的问题。
 - **[CTX-AUDIT-5] 审计记录运行时状态（思考/耗时/首字延迟/用量）**：`context_audits` 新增 `runtime` JSON 列（自动迁移）；`chapter.py` 收集思考过程（超 2 万字截断标记）、首字延迟 ttft_ms、总耗时 duration_ms、模型/供应商/状态（正常/失败/复读中断/未配置模型）/用量/去AI味扫描结果/错误信息并随审计落库；列表接口摘要带 status/model_name/duration_ms/ttft_ms，详情带完整 runtime；前端抽屉新增「生成状态」面板（思考过程可折叠查看）+ 列表页新增耗时/首字/状态列；单测 +2，全量 913 绿，前端 build 绿。
+- **[CTX-AUDIT-6] 上下文审计多场景接入（plan/character/ingest/discussion）**：`plan_crud.generate_plan` 记 scene=plan（完整 prompt/口述/模板骨架/上下文/模型输出/runtime，失败也记）；`plans.py` 原型候选端点记 scene=character（角色需求/query/3 候选）；`ingestion.py` 抽取记 scene=ingest（system/章节输入/JSON 输出/runtime）；`discussion.py` 项目商讨记 scene=discussion（builder 块 + 参考目录 + 本轮提问 + runtime）；单测 +4，全量 917 绿；交接文档 `.flow/docs/handoff-context-audit-20261227.md`。
 
 ## 2026-10-15
 

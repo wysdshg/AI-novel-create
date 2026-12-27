@@ -20,10 +20,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 import logging
+import time
 
 from app.core.database import get_session
 from app.core.response import ok
-from app.services import plan_crud
+from app.services import context_audit, plan_crud
 from app.services import vector_index
 from app.services import plot_template_crud as tpl_crud
 from app.models.orm import PlotTemplateORM
@@ -78,6 +79,7 @@ def get_planned_char_archetypes(project_id: str, article_id: str, pc_id: str,
     任何检索失败都返回空列表 —— 参考卡是增强项，**绝不阻断建卡**。
     """
     from app.models.orm import ArticlePlanORM
+    _t0 = time.monotonic()
     pc = (db.query(plan_crud.PlannedCharORM)
           .filter_by(id=pc_id, project_id=project_id, article_id=article_id).first())
     if pc is None:
@@ -98,6 +100,7 @@ def get_planned_char_archetypes(project_id: str, article_id: str, pc_id: str,
         elif (pc.name or "").strip():
             query = pc.name.strip()
         else:
+            _record_char_audit(db, project_id, article_id, pc, "", [], _t0)
             return ok({"archetypes": [], "query": ""})
 
     items: list[dict] = []
@@ -142,7 +145,51 @@ def get_planned_char_archetypes(project_id: str, article_id: str, pc_id: str,
     except Exception as e:  # noqa: BLE001
         logger.warning(f"[plans] 原型参考检索失败（返回空，不阻断建卡）: "
                        f"{type(e).__name__}: {str(e)[:120]}")
+    _record_char_audit(db, project_id, article_id, pc, query, items, _t0)
     return ok({"archetypes": items, "query": query})
+
+
+def _record_char_audit(db, project_id: str, article_id: str, pc, query: str,
+                       items: list[dict], t0: float) -> None:
+    """建卡「原型参考检索」上下文审计（feat/context-audit 多场景 · scene=character）。
+
+    记录引入单需求 + 检索 query + 命中的 3 张原型候选（相似度/出处/文本）；
+    默认 off 不落库，失败只 warning，绝不影响建卡。
+    """
+    try:
+        req_text = "\n".join([
+            f"角色名：{pc.name or ''}",
+            f"功能位：{pc.slot or '（未绑定）'}",
+            f"功能位说明：{pc.slot_desc or '（无）'}",
+            f"首登场章：第 {pc.first_appearance if pc.first_appearance is not None else '?'} 章",
+            f"检索 query：{query or '（无）'}",
+        ])
+        cand_lines = []
+        for i, a in enumerate(items or [], 1):
+            cand_lines.append(
+                f"#{i} 相似度 {a.get('score')} 出自《{a.get('template') or '?'}》\n{a.get('text') or ''}"
+            )
+        cand_text = "\n".join(cand_lines) or "（无候选）"
+        blocks = [
+            {"key": "char_request", "title": "角色需求（引入单）", "priority": 1000,
+             "chars": len(req_text), "included": True, "truncated": False, "reason": "",
+             "content": req_text},
+            {"key": "archetype_candidates", "title": "原型候选（top-3）", "priority": 900,
+             "chars": len(cand_text), "included": bool(items), "truncated": False,
+             "reason": "" if items else "无匹配候选", "content": cand_text},
+        ]
+        context_audit.record(
+            db, project_id=project_id, scene="character", article_id=article_id,
+            blocks=blocks,
+            runtime={
+                "status": "ok",
+                "duration_ms": int((time.monotonic() - t0) * 1000),
+                "candidate_count": len(items or []),
+                "query": query,
+            },
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[plans] 建卡上下文审计落库失败（不影响建卡）: {type(e).__name__}: {e}")
 
 
 class PlannedCharConfirmBody(BaseModel):
