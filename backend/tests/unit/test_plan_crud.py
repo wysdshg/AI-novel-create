@@ -25,6 +25,7 @@ def proj(test_db):
 @pytest.fixture()
 def with_key(monkeypatch):
     monkeypatch.setattr(plan_crud, "ds_key", lambda db: "ds-key")
+    monkeypatch.setattr(plan_crud, "ms_key", lambda db: "ms-key")
 
 
 def _payload():
@@ -43,7 +44,7 @@ def _payload():
 
 class TestGeneratePlan:
     def test_generate_ok(self, test_db, proj, with_key, monkeypatch):
-        monkeypatch.setattr(plan_crud, "_ds_post", lambda k, c, **kw: _payload())
+        monkeypatch.setattr(plan_crud, "_plan_post", lambda k, c, **kw: _payload())
         st = plan_crud.generate_plan(test_db, proj["pid"], proj["aid"], hint="退婚流开局")
         assert st["lines"] == 3
         row = test_db.query(ArticlePlanORM).one()
@@ -54,7 +55,7 @@ class TestGeneratePlan:
         """防幻觉闸门：召回角色必须真实存在，查无此人剔除。"""
         test_db.add(CharacterORM(id="c1", project_id="p1", name="药老"))
         test_db.commit()
-        monkeypatch.setattr(plan_crud, "_ds_post", lambda k, c, **kw: _payload())
+        monkeypatch.setattr(plan_crud, "_plan_post", lambda k, c, **kw: _payload())
         st = plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
         assert st["unknown_chars"] == ["不存在的人"]
         row = test_db.query(ArticlePlanORM).one()
@@ -64,13 +65,14 @@ class TestGeneratePlan:
         assert lines[1]["new_chars"] == ["纳兰嫣然"]          # 新角色不校验（走待确认实体）
 
     def test_regen_overwrites_draft(self, test_db, proj, with_key, monkeypatch):
-        monkeypatch.setattr(plan_crud, "_ds_post", lambda k, c, **kw: _payload())
+        monkeypatch.setattr(plan_crud, "_plan_post", lambda k, c, **kw: _payload())
         plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
         plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
         assert test_db.query(ArticlePlanORM).count() == 1     # 同一篇只有一条当前计划
 
     def test_no_key_raises(self, test_db, proj, monkeypatch):
         monkeypatch.setattr(plan_crud, "ds_key", lambda db: None)
+        monkeypatch.setattr(plan_crud, "ms_key", lambda db: None)
         try:
             plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
             raised = False
@@ -79,7 +81,7 @@ class TestGeneratePlan:
         assert raised
 
     def test_bad_output_raises(self, test_db, proj, with_key, monkeypatch):
-        monkeypatch.setattr(plan_crud, "_ds_post", lambda k, c, **kw: "这不是 JSON")
+        monkeypatch.setattr(plan_crud, "_plan_post", lambda k, c, **kw: "这不是 JSON")
         try:
             plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
             raised = False
@@ -90,7 +92,7 @@ class TestGeneratePlan:
 
 class TestPlanWorkflow:
     def _gen(self, test_db, proj, with_key, monkeypatch):
-        monkeypatch.setattr(plan_crud, "_ds_post", lambda k, c, **kw: _payload())
+        monkeypatch.setattr(plan_crud, "_plan_post", lambda k, c, **kw: _payload())
         plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
 
     def test_refine_line_only_changes_target(self, test_db, proj, with_key, monkeypatch):
@@ -352,7 +354,7 @@ class TestFourBranchGenerateAccounting:
             prompts.append(content)
             return _payload()
 
-        monkeypatch.setattr(plan_crud, "_ds_post", _fake_post)
+        monkeypatch.setattr(plan_crud, "_plan_post", _fake_post)
         return prompts
 
     def test_author_pick_annotated_in_prompt(self, test_db, proj, with_key, monkeypatch):
@@ -485,7 +487,7 @@ class TestTemplateVariantsInjection:
             seen["prompt"] = content
             return _payload()
 
-        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        monkeypatch.setattr(plan_crud, "_plan_post", _fake)
         plan_crud.generate_plan(test_db, proj["pid"], proj["aid"], template_id="t1")
         assert "主角被退婚当众羞辱" in seen["prompt"], "实际发出去的 prompt 要带模板走法"
         row = test_db.query(ContextAuditORM).filter_by(scene="plan").one()
@@ -504,7 +506,7 @@ class TestTemplateVariantsInjection:
             seen["prompt"] = content
             return _payload()
 
-        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        monkeypatch.setattr(plan_crud, "_plan_post", _fake)
         plan_crud.generate_plan(test_db, proj["pid"], proj["aid"], template_id="t1")
         assert "退婚立局" in seen["prompt"]
         assert "主角被退婚当众羞辱" not in seen["prompt"], "开关关闭后不注入走法"
@@ -520,7 +522,7 @@ class TestPlanThinking:
             seen.update(kw)
             return _payload()
 
-        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        monkeypatch.setattr(plan_crud, "_plan_post", _fake)
         plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
         assert seen.get("thinking") is True, "篇规划默认要开思考"
         assert seen["max_tokens"] >= 10000, "reasoning 与 content 共用预算，必须给足"
@@ -534,7 +536,7 @@ class TestPlanThinking:
             seen.update(kw)
             return _payload()
 
-        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        monkeypatch.setattr(plan_crud, "_plan_post", _fake)
         plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
         assert seen.get("thinking") is False
         assert seen["max_tokens"] == 6000 and seen["timeout"] == 300
@@ -547,16 +549,56 @@ class TestPlanThinking:
             seen.update(kw)
             return _payload()
 
-        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        monkeypatch.setattr(plan_crud, "_plan_post", _fake)
         plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
         assert seen["max_tokens"] == 20000
 
     def test_audit_runtime_records_thinking(self, test_db, proj, with_key, monkeypatch):
         app_config.set_value(test_db, app_config.KEY_AUDIT_CAPTURE, "full")
-        monkeypatch.setattr(plan_crud, "_ds_post", lambda k, c, **kw: _payload())
+        monkeypatch.setattr(plan_crud, "_plan_post", lambda k, c, **kw: _payload())
         plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
         row = test_db.query(ContextAuditORM).filter_by(scene="plan").one()
         assert row.runtime["enable_thinking"] is True
         assert row.runtime["max_tokens"] >= 10000
         assert row.runtime["timeout"] >= 600
+        assert row.runtime["provider"] == "qwen"
+        assert "Qwen3.8-Flash-Next" in row.runtime["model_name"]
+
+    def test_default_provider_is_qwen(self, test_db, proj, with_key, monkeypatch):
+        seen = {}
+
+        def _fake(key, content, **kw):
+            seen.update(kw)
+            return _payload()
+
+        monkeypatch.setattr(plan_crud, "_plan_post", _fake)
+        plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
+        assert seen["provider"] == "qwen"
+
+    def test_provider_config_switch_to_deepseek(self, test_db, proj, with_key, monkeypatch):
+        app_config.set_value(test_db, app_config.KEY_PLAN_MODEL, "deepseek")
+        seen = {}
+
+        def _fake(key, content, **kw):
+            seen.update(kw)
+            return _payload()
+
+        monkeypatch.setattr(plan_crud, "_plan_post", _fake)
+        plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
+        assert seen["provider"] == "deepseek"
+
+    def test_audit_runtime_records_reasoning_content(self, test_db, proj, with_key, monkeypatch):
+        """思考内容不再丢弃：reasoning_out 收集后写入审计 runtime.thinking。"""
+        app_config.set_value(test_db, app_config.KEY_AUDIT_CAPTURE, "full")
+
+        def _fake(key, content, **kw):
+            buf = kw.get("reasoning_out")
+            if buf is not None:
+                buf.append("先看模板节拍，再分配冲突升级……")
+            return _payload()
+
+        monkeypatch.setattr(plan_crud, "_plan_post", _fake)
+        plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
+        row = test_db.query(ContextAuditORM).filter_by(scene="plan").one()
+        assert "先看模板节拍" in row.runtime["thinking"]
 
