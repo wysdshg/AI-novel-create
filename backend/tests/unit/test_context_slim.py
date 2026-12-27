@@ -2,12 +2,14 @@
 """refactor/context-slim 单测：概览卷级压缩触发 + 世界观三层概览去重。"""
 import uuid
 
-from app.core.context import layers
+from app.core.context import builder, layers
 from app.models.orm import (
     ArticleORM, ArticlePlanORM, ChapterMemoryORM, ChapterORM,
     ProjectORM, ReferenceDocORM, VolumeORM,
 )
-from app.services import app_config, global_ref_crud as gr, graph_rag, ingestion, reference_crud
+from app.services import (
+    app_config, global_ref_crud as gr, graph_rag, ingestion, reference_crud, seed_skills,
+)
 
 
 def _uid():
@@ -189,3 +191,24 @@ def test_globalref_candidates_capped_per_category(test_db):
     assert blk is not None
     line = next(x for x in blk.splitlines() if "物品·丹药" in x)
     assert len(line.split("：", 1)[1].split("、")) == 5
+
+
+def test_chapter_task_block_only_carries_chapter_task(test_db):
+    """task 块只留本章任务（要点/字数/主线约束），不再塞 fewshot 与方法论。"""
+    test_db.add(ProjectORM(id="p1", name="测试书"))
+    test_db.commit()
+    _, meta = builder.build_chapter_messages(
+        test_db, "p1", chapter_no=1, prompt_hint="主角初入州府")
+    task = next(b for b in meta["audit_blocks"] if b["key"] == "task")
+    content = task["content"]
+    assert len(content) < 800
+    assert "本章要点（作者指定，必须完成）：主角初入州府" in content
+    assert "分段形态示范" not in content
+    assert "写作纪律（违反即作废）" not in content
+
+
+def test_fewshot_skill_seed_registered():
+    """原 task 硬编码 fewshot 已迁入预置 SKILL（可编辑/可禁用）。"""
+    seed = next(s for s in seed_skills.SEEDS if s["name"] == "正文形态与常识示范")
+    assert seed["trigger"] == "chapter" and seed["category"] == "通用"
+    assert "分段形态" in seed["prompt_body"] and "角色认知边界" in seed["prompt_body"]
