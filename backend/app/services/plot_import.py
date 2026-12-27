@@ -390,7 +390,8 @@ def sf_key(db: Session) -> str | None:
 
 def _chat_post(url: str, key: str, body: dict, *, timeout: int,
                rate: RateLimiter | None = None, label: str = "LLM",
-               on_usage=None, token_hint: int | None = None) -> str:
+               on_usage=None, token_hint: int | None = None,
+               reasoning_out: list[str] | None = None) -> str:
     """带限速 + 429/5xx 指数退避的 chat 调用（**厂商无关**，不含 db 依赖）。
 
     并发路径专用：Key 由调用方在主线程取好传进来（Session 非线程安全）。
@@ -418,6 +419,8 @@ def _chat_post(url: str, key: str, body: dict, *, timeout: int,
                                                min(int(body.get("max_tokens") or 0), 2000))
     last_err: Exception | None = None
     for attempt in range(MAX_RETRY):
+        if reasoning_out is not None:
+            reasoning_out.clear()
         leased = rate.acquire(_est)
         req = urllib.request.Request(
             url,
@@ -444,7 +447,11 @@ def _chat_post(url: str, key: str, body: dict, *, timeout: int,
             if on_usage:
                 _safe_usage_cb(on_usage, data.get("usage"), int((time.time() - _t0) * 1000), True)
             rate.record(leased, usage_total(data.get("usage")))
-            return (data["choices"][0]["message"].get("content") or "").strip()
+            _msg = data["choices"][0]["message"]
+            if reasoning_out is not None:
+                reasoning_out.append(
+                    _msg.get("reasoning_content") or _msg.get("reasoning") or "")
+            return (_msg.get("content") or "").strip()
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", "ignore")[:200]
             rate.record(leased, 0)      # 归还占额（失败请求不消耗额度，但也不能漏水）
@@ -501,7 +508,8 @@ def _safe_usage_cb(cb, usage, duration_ms: int, ok: bool) -> None:
 GW_STREAM_TIMEOUT = 300      # 网关排队最长 120s + 生成，须在同一窗口（见 MyAPI 接入说明）
 
 
-def _stream_text(url: str, key: str, body: dict, *, timeout: int = GW_STREAM_TIMEOUT) -> tuple[str, dict | None]:
+def _stream_text(url: str, key: str, body: dict, *, timeout: int = GW_STREAM_TIMEOUT,
+                 reasoning_out: list[str] | None = None) -> tuple[str, dict | None]:
     """流式读一次 chat/completions，返回 (全文, usage)。
 
     🔴 **断连必须显式报错**，绝不静默返回空串（否则上层把「空」当「模型没话说」，
@@ -542,7 +550,11 @@ def _stream_text(url: str, key: str, body: dict, *, timeout: int = GW_STREAM_TIM
                 piece = delta.get("content") or ""
                 if piece:
                     parts.append(piece)
-                # 思考模式下的 reasoning_content 片段不进正文（直接忽略，不逐块打日志）
+                # 思考模式下的 reasoning_content 片段不进正文；调用方需要时收集进 reasoning_out
+                if reasoning_out is not None:
+                    _reason = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                    if _reason:
+                        reasoning_out.append(_reason)
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "ignore")[:200]
         raise RuntimeError(f"网关/厂商返回 HTTP {e.code}: {detail}") from e
@@ -556,7 +568,8 @@ def _stream_text(url: str, key: str, body: dict, *, timeout: int = GW_STREAM_TIM
 
 def _chat_post_stream(url: str, key: str, body: dict, *, timeout: int = GW_STREAM_TIMEOUT,
                       rate: RateLimiter | None = None, label: str = "LLM",
-                      on_usage=None, attempts: int | None = None) -> str:
+                      on_usage=None, attempts: int | None = None,
+                      reasoning_out: list[str] | None = None) -> str:
     """`_chat_post` 的流式孪生：限速排队 → `_stream_text` → 用量回调（失败静默）。
 
     429/5xx 指数退避与 `_chat_post` 同款；重试用尽后**抛错**（不返回空串）。
@@ -582,7 +595,10 @@ def _chat_post_stream(url: str, key: str, body: dict, *, timeout: int = GW_STREA
             leased = None
         t0 = time.time()
         try:
-            text, usage = _stream_text(url, key, body, timeout=timeout)
+            if reasoning_out is not None:
+                reasoning_out.clear()
+            _stream_kw = {"reasoning_out": reasoning_out} if reasoning_out is not None else {}
+            text, usage = _stream_text(url, key, body, timeout=timeout, **_stream_kw)
             if on_usage:
                 _safe_usage_cb(on_usage, usage, int((time.time() - t0) * 1000), True)
             # 🔴 F7A-C（2026-10-08）：必须归还 acquire 占的额，否则 RateLimiter._inflight
@@ -713,7 +729,7 @@ def _read_key(db: Session, config_key: str) -> str | None:
 def _ds_post(key: str, user_content: str, *, max_tokens: int = 3000,
              temperature: float = 0.2, timeout: int = 300,
              rate: RateLimiter | None = None, on_usage=None,
-             thinking: bool = False) -> str:
+             thinking: bool = False, reasoning_out: list[str] | None = None) -> str:
     """DeepSeek V4.1 Flash（默认**关闭思考**，`thinking=True` 可开启）。
 
     实测（2026-09-11）：`deepseek-flash` 默认思考开，2000 token 预算全被 reasoning 吃光、
@@ -737,15 +753,17 @@ def _ds_post(key: str, user_content: str, *, max_tokens: int = 3000,
     #    网关排队/半开时无反馈）。直连保持原非流式（不在本单改动范围）。
     if GW_ACTIVE:
         return _chat_post_stream(url, key, body, timeout=timeout, rate=rate,
-                                 label="DeepSeek", on_usage=on_usage)
+                                 label="DeepSeek", on_usage=on_usage,
+                                 reasoning_out=reasoning_out)
     return _chat_post(url, key, body, timeout=timeout, rate=rate,
-                      label="DeepSeek", on_usage=on_usage)
+                      label="DeepSeek", on_usage=on_usage,
+                      reasoning_out=reasoning_out)
 
 
 def _ms_post(key: str, user_content: str, *, max_tokens: int = 3000,
              temperature: float = 0.2, timeout: int = 300,
              rate: RateLimiter | None = None, on_usage=None,
-             thinking: bool = False) -> str:
+             thinking: bool = False, reasoning_out: list[str] | None = None) -> str:
     """魔搭 ModelScope Qwen3.8-Flash-Next（默认**关思考**，2026-09-15 加）。
 
     为什么默认必须关：ModelScope 上的 Qwen3.x **默认思考开**（docs/04 §B2/B13）——
@@ -772,8 +790,14 @@ def _ms_post(key: str, user_content: str, *, max_tokens: int = 3000,
         "chat_template_kwargs": {"enable_thinking": bool(thinking)},
     }
     base = GW_BASE if GW_ACTIVE else MS_BASE
+    if GW_ACTIVE:
+        # 走网关统一流式（与 _ds_post 同款，避免网关排队/半开时静默阻塞）
+        return _chat_post_stream(base + "/chat/completions", key, body,
+                                 timeout=timeout, rate=rate, label="魔搭",
+                                 on_usage=on_usage, reasoning_out=reasoning_out)
     return _chat_post(base + "/chat/completions", key, body,
-                      timeout=timeout, rate=rate, label="魔搭", on_usage=on_usage)
+                      timeout=timeout, rate=rate, label="魔搭", on_usage=on_usage,
+                      reasoning_out=reasoning_out)
 
 
 def make_usage_cb(scene: str, *, project_id: str | None = None):

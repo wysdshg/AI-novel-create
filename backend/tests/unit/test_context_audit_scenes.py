@@ -30,13 +30,14 @@ def proj(test_db):
 def test_plan_scene_audit(test_db, proj, monkeypatch):
     _enable(test_db)
     monkeypatch.setattr(plan_crud, "ds_key", lambda db: "ds-key")
+    monkeypatch.setattr(plan_crud, "ms_key", lambda db: "ms-key")
     payload = json.dumps({"lines": [
         {"no": 1, "beat": "开局", "summary": "主角被退婚当众羞辱。", "new_chars": [],
          "recall_chars": [], "target_words": 3000, "hook": "神秘老者", "template_ref": ""},
         {"no": 2, "beat": "机缘", "summary": "主角在密室发现老者遗物。", "new_chars": [],
          "recall_chars": [], "target_words": 3000, "hook": "戒指", "template_ref": ""},
     ], "notes": "说明"}, ensure_ascii=False)
-    monkeypatch.setattr(plan_crud, "_ds_post", lambda k, c, **kw: payload)
+    monkeypatch.setattr(plan_crud, "_plan_post", lambda k, c, **kw: payload)
 
     plan_crud.generate_plan(test_db, proj["pid"], proj["aid"], hint="退婚流开局")
 
@@ -52,7 +53,8 @@ def test_plan_scene_audit(test_db, proj, monkeypatch):
 def test_plan_scene_audit_records_failure(test_db, proj, monkeypatch):
     _enable(test_db)
     monkeypatch.setattr(plan_crud, "ds_key", lambda db: "ds-key")
-    monkeypatch.setattr(plan_crud, "_ds_post", lambda k, c, **kw: "不是 JSON")
+    monkeypatch.setattr(plan_crud, "ms_key", lambda db: "ms-key")
+    monkeypatch.setattr(plan_crud, "_plan_post", lambda k, c, **kw: "不是 JSON")
     with pytest.raises(RuntimeError):
         plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
     row = test_db.query(ContextAuditORM).filter_by(scene="plan").one()

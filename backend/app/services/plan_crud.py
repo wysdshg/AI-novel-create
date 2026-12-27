@@ -16,8 +16,9 @@ Phase 7.3.5（2026-09-13）新增两块，全部**零 LLM 成本**：
 - **篇间交接差集**：`carryover_check` 取"上一次写作位置"最后 3 章的角色并集，
   与本篇计划引用做差集 → **警告**（非报错），让作者三选一（交代离场/安排出场/忽略）。
 
-模型：DeepSeek V4.1 Flash（默认开启思考，配置 `plan.enable_thinking` 可关）——
-计划是强语义任务（升档），调用次数少。
+模型：默认 Qwen/Qwen3.8-Flash-Next（配置 `plan.model` 可切 `deepseek` 用 DeepSeek-Flash）；
+默认开启思考（配置 `plan.enable_thinking` 可关）——计划是强语义任务（升档），调用次数少。
+思考内容（reasoning）会收集进审计 runtime.thinking，不再丢弃。
 """
 import copy
 import json
@@ -36,7 +37,7 @@ from app.models.orm import (
     CharacterORM, ForeshadowORM, PlannedCharORM, VolumeORM,
 )
 from app.services.plot_import import (
-    _ds_post, ds_key, make_usage_cb, parse_json_loose, sf_chat,
+    _ds_post, _ms_post, ds_key, ms_key, make_usage_cb, parse_json_loose, sf_chat,
 )
 from app.services import app_config
 from app.services import casting_crud
@@ -276,9 +277,11 @@ def resident_quota(active_count: int) -> int:
 PLAN_VARIANT_BUDGET_DEFAULT = 1800
 PLAN_VARIANTS_PER_BEAT = 2
 PLAN_THINKING_MAX_TOKENS_DEFAULT = 16000
-PLAN_THINKING_TIMEOUT = 600
+PLAN_THINKING_TIMEOUT = 900
 PLAN_NO_THINKING_MAX_TOKENS = 6000
 PLAN_NO_THINKING_TIMEOUT = 300
+PLAN_MODELS = ("qwen", "deepseek")
+PLAN_MODEL_DEFAULT = "qwen"
 
 
 def _template_blocks_text(templates: list[dict], mode: str = "hint", *,
@@ -450,13 +453,28 @@ def _valid_lines(lines) -> list[dict]:
     return out
 
 
+def _plan_post(key: str, prompt: str, *, provider: str = PLAN_MODEL_DEFAULT,
+               max_tokens: int, timeout: int, thinking: bool = False,
+               on_usage=None, reasoning_out: list[str] | None = None) -> str:
+    """篇规划单次调用分发：qwen → 魔搭 Qwen3.8-Flash-Next，deepseek → DeepSeek-Flash。"""
+    if provider == "deepseek":
+        return _ds_post(key, prompt, max_tokens=max_tokens, timeout=timeout,
+                        thinking=thinking, on_usage=on_usage,
+                        reasoning_out=reasoning_out)
+    return _ms_post(key, prompt, max_tokens=max_tokens, timeout=timeout,
+                    thinking=thinking, on_usage=on_usage,
+                    reasoning_out=reasoning_out)
+
+
 def _plan_llm_with_retry(ctx: dict, templates: list[dict], hint: str,
                          n_chapters: int, resident_quota: int | None, mode: str,
                          *, key: str, attempts: int = 2,
                          prompt_text: str | None = None,
                          enable_thinking: bool = False,
                          max_tokens: int = PLAN_NO_THINKING_MAX_TOKENS,
-                         timeout: int = PLAN_NO_THINKING_TIMEOUT) -> dict:
+                         timeout: int = PLAN_NO_THINKING_TIMEOUT,
+                         provider: str = PLAN_MODEL_DEFAULT,
+                         reasoning_out: list[str] | None = None) -> dict:
     """调模型出计划，**解析失败自动重试 1 次**（DEV-P3a ③）。
 
     P3 实测：首次调用返回的行解析不出来 → 直接 400 给作者看；同一 prompt 重跑即成功。
@@ -467,20 +485,28 @@ def _plan_llm_with_retry(ctx: dict, templates: list[dict], hint: str,
     `max_tokens`（reasoning 与 content 共用预算）与 `timeout`。
 
     返回 `parse_json_loose` 的结果 + `_attempts`（实际用了几次）+ `_raw`（最后一次原始
-    输出，落 `raw_ai["last"]` 用）。两者都是下划线私有键，调用方 pop 掉。
+    输出，落 `raw_ai["last"]` 用）+ `_thinking`（最后一次思考内容）。均为下划线私有键，
+    调用方 pop 掉。
+
+    `provider`（2026-12-27 加）：qwen（默认，Qwen3.8-Flash-Next）/ deepseek（DeepSeek-Flash）。
+    `reasoning_out` 传入可变列表时，失败路径也能拿到最后一次尝试的思考内容供审计。
     """
     last_raw = ""
     prompt = prompt_text if prompt_text is not None else _plan_prompt(
         ctx, templates, hint, n_chapters, resident_quota, mode=mode)
+    _buf = reasoning_out if reasoning_out is not None else []
+    scene = "ds_plan" if provider == "deepseek" else "ms_plan"
     for i in range(1, attempts + 1):
-        last_raw = _ds_post(key, prompt, max_tokens=max_tokens, timeout=timeout,
-                            thinking=enable_thinking,
-                            on_usage=make_usage_cb("ds_plan")) or ""
+        last_raw = _plan_post(
+            key, prompt, provider=provider, max_tokens=max_tokens, timeout=timeout,
+            thinking=enable_thinking, on_usage=make_usage_cb(scene),
+            reasoning_out=_buf) or ""
         data = parse_json_loose(last_raw) or {}
         if _valid_lines(data.get("lines")):
             if i > 1:
                 logger.warning(f"[plan] 第 {i} 次尝试才解析出有效行（第 1 次模型输出不可用）")
-            return {**data, "_attempts": i, "_raw": last_raw}
+            return {**data, "_attempts": i, "_raw": last_raw,
+                    "_thinking": "".join(_buf)}
         if i < attempts:
             logger.warning(f"[plan] 第 {i}/{attempts} 次模型未输出有效行 → 自动重试 1 次（同参）")
     raise RuntimeError(f"计划生成失败：重试 {attempts - 1} 次后仍拿不到有效行；"
@@ -495,7 +521,9 @@ def _record_plan_audit(db: Session, project_id: str, article_id: str, prompt_tex
                        template_text: str | None = None,
                        enable_thinking: bool = False,
                        max_tokens: int | None = None,
-                       timeout: int | None = None) -> None:
+                       timeout: int | None = None,
+                       provider: str = PLAN_MODEL_DEFAULT,
+                       thinking: str | None = None) -> None:
     """篇规划上下文审计（feat/context-audit 多场景 · scene=plan）。
 
     记录本次规划实际发出去的东西：完整 prompt / 作者口述 / 模板参考（骨架+走法，
@@ -505,7 +533,12 @@ def _record_plan_audit(db: Session, project_id: str, article_id: str, prompt_tex
     try:
         from app.services import context_audit
         from app.services import plot_import as _pi
-        model_name = _pi.GW_DS_MODEL if getattr(_pi, "GW_ACTIVE", False) else _pi.DS_MODEL
+        if provider == "deepseek":
+            model_name = _pi.GW_DS_MODEL if getattr(_pi, "GW_ACTIVE", False) else _pi.DS_MODEL
+            vendor = "deepseek"
+        else:
+            model_name = _pi.GW_MS_MODEL if getattr(_pi, "GW_ACTIVE", False) else _pi.MS_MODEL
+            vendor = "modelscope"
         t_text = template_text if template_text is not None else (
             "\n".join(f"· 《{t.get('name')}》 {t.get('logline') or ''}"
                       for t in (templates or []))
@@ -537,8 +570,10 @@ def _record_plan_audit(db: Session, project_id: str, article_id: str, prompt_tex
         context_audit.record(
             db, project_id=project_id, blocks=blocks, scene="plan", article_id=article_id,
             runtime={
-                "model_name": model_name, "vendor": "deepseek",
+                "model_name": model_name, "vendor": vendor,
+                "provider": provider,
                 "enable_thinking": bool(enable_thinking),
+                "thinking": thinking or "",
                 "max_tokens": max_tokens,
                 "timeout": timeout,
                 "status": status, "error": error,
@@ -564,9 +599,18 @@ def generate_plan(db: Session, project_id: str, article_id: str, *,
     随机灵感）；`raw_ai["fallback"]` 记兜底账，`raw_ai["key_match"]` 记 DEV-P3a 的
     精确键推断与重排依据 —— 「这次模板是谁按什么依据选出来的」可查。
     """
-    key = ds_key(db)
-    if not key:
-        raise RuntimeError("未配置 DeepSeek Key（app_configs.llm.deepseek_key）")
+    plan_provider = str(app_config.get(
+        db, app_config.KEY_PLAN_MODEL, PLAN_MODEL_DEFAULT) or PLAN_MODEL_DEFAULT).strip().lower()
+    if plan_provider not in PLAN_MODELS:
+        plan_provider = PLAN_MODEL_DEFAULT
+    if plan_provider == "deepseek":
+        key = ds_key(db)
+        if not key:
+            raise RuntimeError("未配置 DeepSeek Key（app_configs.llm.deepseek_key）")
+    else:
+        key = ms_key(db)
+        if not key:
+            raise RuntimeError("未配置魔搭/网关 Key（app_configs.llm.modelscope_key 或 llm.gateway_key）")
 
     ctx = _book_context(db, project_id, article_id)
     templates, t_ids, mode, account = _pick_templates(
@@ -603,35 +647,40 @@ def generate_plan(db: Session, project_id: str, article_id: str, *,
         plan_max_tokens = PLAN_NO_THINKING_MAX_TOKENS
         plan_timeout = PLAN_NO_THINKING_TIMEOUT
     _audit_llm_kw = dict(enable_thinking=plan_thinking, max_tokens=plan_max_tokens,
-                         timeout=plan_timeout, template_text=_tpl_section)
+                         timeout=plan_timeout, template_text=_tpl_section,
+                         provider=plan_provider)
 
     _t_plan = time.monotonic()
     _plan_prompt_text = _plan_prompt(ctx, templates, hint, n_chapters, quota, mode=mode,
                                      template_section=_tpl_section)
+    _thinking_buf: list[str] = []
     try:
         data = _plan_llm_with_retry(ctx, templates, hint, n_chapters, quota, mode, key=key,
                                     prompt_text=_plan_prompt_text,
                                     enable_thinking=plan_thinking,
-                                    max_tokens=plan_max_tokens, timeout=plan_timeout)
+                                    max_tokens=plan_max_tokens, timeout=plan_timeout,
+                                    provider=plan_provider, reasoning_out=_thinking_buf)
     except Exception as e:
         _record_plan_audit(db, project_id, article_id, _plan_prompt_text, ctx, templates,
                            hint, mode, account, time.monotonic() - _t_plan,
                            status="error", error=f"{type(e).__name__}: {e}",
-                           **_audit_llm_kw)
+                           thinking="".join(_thinking_buf), **_audit_llm_kw)
         raise
     _plan_elapsed = time.monotonic() - _t_plan
     _plan_attempts = data.pop("_attempts", None)
     raw = data.pop("_raw", "") or ""
+    _plan_thinking = data.pop("_thinking", "") or "".join(_thinking_buf)
     lines = _valid_lines(data.get("lines"))
     if not lines:
         _record_plan_audit(db, project_id, article_id, _plan_prompt_text, ctx, templates,
                            hint, mode, account, _plan_elapsed, status="error",
                            error="模型未输出有效行", attempts=_plan_attempts,
-                           output_preview=raw, **_audit_llm_kw)
+                           output_preview=raw, thinking=_plan_thinking, **_audit_llm_kw)
         raise RuntimeError(f"计划生成失败：模型未输出有效行；raw 前 200 字: {raw[:200]!r}")
     _record_plan_audit(db, project_id, article_id, _plan_prompt_text, ctx, templates,
                        hint, mode, account, _plan_elapsed, status="ok",
-                       attempts=_plan_attempts, output_preview=raw, **_audit_llm_kw)
+                       attempts=_plan_attempts, output_preview=raw,
+                       thinking=_plan_thinking, **_audit_llm_kw)
     # S2②：舞台切换判断（换地图/新舞台 → 新角色名额放宽 + 前 2 章先铺人）
     stage_change = bool(data.get("stage_change"))
 
