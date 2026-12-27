@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.core.context import layers
 from app.core.gateway.registry import get_adapter
-from app.models.orm import ChapterORM, ArticleORM, VolumeORM, ProjectORM
+from app.models.orm import ChapterORM, ArticleORM, VolumeORM, ProjectORM, ArticlePlanORM
 from app.services import (
     app_config, context_audit, discussion_crud, memory_crud, model_crud,
     reference_crud, skill_dispatch, usage_crud,
@@ -751,18 +751,61 @@ def _llm_compress_summary(db: Session, heading: str, child_summaries: list[str],
         return None
 
 
+def _article_is_finished(db: Session, art: ArticleORM) -> bool:
+    """篇是否收尾：已确认篇规划的章节行数都已写完（无规划返回 False）。"""
+    try:
+        plan = (
+            db.query(ArticlePlanORM)
+            .filter_by(project_id=art.project_id, article_id=art.id, status="confirmed")
+            .order_by(ArticlePlanORM.updated_at.desc())
+            .first()
+        )
+        if plan is None:
+            return False
+        lines = (plan.plan or {}).get("lines") or []
+        if not lines:
+            return False
+        done = (
+            db.query(ChapterORM)
+            .filter_by(project_id=art.project_id, article_id=art.id)
+            .count()
+        )
+        return done >= len(lines)
+    except Exception as e:  # noqa: BLE001 — 收尾判断失败按未收尾处理
+        logger.warning(f"[aggregation] 篇收尾判断失败({art.id}): {type(e).__name__}: {str(e)[:80]}")
+        return False
+
+
+def _volume_chapter_count(db: Session, project_id: str, arts_in: list[ArticleORM]) -> int:
+    ids = [a.id for a in arts_in if a.id]
+    if not ids:
+        return 0
+    try:
+        return (
+            db.query(ChapterORM)
+            .filter_by(project_id=project_id)
+            .filter(ChapterORM.article_id.in_(ids))
+            .count()
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[aggregation] 卷章节计数失败: {type(e).__name__}: {str(e)[:80]}")
+        return 0
+
+
 def aggregate_overview(db: Session, project_id: str, article_id: str | None = None,
                        auto: bool = True, model_id: str | None = None) -> dict:
     """向上聚合概览并写回各 ORM 的 summary 字段（问题1：AI 生成完章节后的自动概览）。
 
-    - auto=True（章生成后后台自动调用）：篇级用 LLM 压缩；卷/小说级退化为拼接子级摘要，
-      保证概览页永不出现「暂无 AI 概览」占位，且不额外烧 API（规避 NVIDIA 限流）。
+    - auto=True（章生成后后台自动调用）：篇级每章用 LLM 压缩；卷/全书级在「篇收尾」或
+      「卷内每 N 章（memory.volume_aggregate_every）」触发时用 LLM 压缩，未到触发点保留
+      已有卷/全书概览（首次为空时才拼接兜底）——既避免每章拼接覆盖精修概览，也控 LLM 成本。
     - auto=False（手动「刷新概览」）：篇/卷/小说三级全部用 LLM 压缩，产出精修概览；
       LLM 不可用时退化拼接，保证总能出内容。
     每一层独立 try，失败只降级/跳过，不阻断其它层。返回各层更新条数。
     """
-    result = {"articles": 0, "volumes": 0, "project": 0}
+    result = {"articles": 0, "volumes": 0, "project": 0, "volume_llm": False}
     model = _resolve_agg_model(db, model_id)
+    every = int(app_config.get(db, app_config.KEY_VOLUME_AGGREGATE_EVERY, 4) or 0)
 
     # ---- 0. 选范围 ----
     if article_id:
@@ -795,14 +838,22 @@ def aggregate_overview(db: Session, project_id: str, article_id: str | None = No
     else:
         vol_ids = [v.id for v in db.query(VolumeORM).filter_by(project_id=project_id).all()]
     volumes = db.query(VolumeORM).filter(VolumeORM.id.in_(vol_ids)).all() if vol_ids else []
+    vol_llm_done = False
     for vol in volumes:
         arts_in = db.query(ArticleORM).filter_by(volume_id=vol.id, project_id=project_id).all()
         child = [a.summary for a in arts_in if (a.summary or "").strip()]
         if not child:
             continue
-        if (not auto) and model is not None:
+        finished = any(_article_is_finished(db, a) for a in arts_in)
+        ch_count = _volume_chapter_count(db, project_id, arts_in)
+        due = every > 0 and ch_count > 0 and ch_count % every == 0
+        if model is not None and ((not auto) or finished or due):
             s = _llm_compress_summary(db, f"卷《{vol.name}》", child, 250, model,
                                       project_id=project_id) or _concat_summary(child, cap=600)
+            vol_llm_done = True
+        elif auto and (vol.summary or "").strip():
+            # 未到触发点：保留已有卷概览（可能是上次 LLM 精修），不用拼接覆盖
+            s = None
         else:
             s = _concat_summary(child, cap=600)
         if s and s != (vol.summary or ""):
@@ -813,15 +864,22 @@ def aggregate_overview(db: Session, project_id: str, article_id: str | None = No
     all_vols = db.query(VolumeORM).filter_by(project_id=project_id).all()
     child = [v.summary for v in all_vols if (v.summary or "").strip()]
     if child:
+        proj = db.query(ProjectORM).filter_by(id=project_id).first()
         if (not auto) and model is not None:
             s = _llm_compress_summary(db, "小说总览", child, 300, model,
                                       project_id=project_id) or _concat_summary(child, cap=800)
-        else:
+        elif auto and model is not None and vol_llm_done:
+            # 卷级刚做过 LLM 压缩 → 全书总览同步精修（同触发点，不额外每章烧调用）
+            s = _llm_compress_summary(db, "小说总览", child, 300, model,
+                                      project_id=project_id) or _concat_summary(child, cap=800)
+        elif auto and (vol_llm_done or not (proj and (proj.summary or "").strip())):
             s = _concat_summary(child, cap=800)
-        proj = db.query(ProjectORM).filter_by(id=project_id).first()
+        else:
+            s = None
         if proj and s and s != (proj.summary or ""):
             proj.summary = s
             result["project"] += 1
+    result["volume_llm"] = vol_llm_done
 
     try:
         db.commit()

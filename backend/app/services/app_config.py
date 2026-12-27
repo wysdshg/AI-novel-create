@@ -39,6 +39,8 @@ KEY_PUSH_DIRECTIONS = "memory.push_directions_to_chat"
 KEY_STAGE_EVERY = "memory.stage_compress_every"
 # 注入下一章的最近章级记忆条数
 KEY_RECENT_MEMORY_N = "memory.recent_chapters"
+# 自动概览聚合时，每累积多少章触发一次卷/全书级 LLM 压缩（篇收尾时必定触发；0=只在篇收尾触发）
+KEY_VOLUME_AGGREGATE_EVERY = "memory.volume_aggregate_every"
 # 章节生成时是否注入全局条目库候选词 + 造物尺度（E4；回滚 = 置 False）
 KEY_GLOBALREF_INJECT = "globalref.inject_on_generate"
 # 上下文审计采集档位：off（默认，不落库）/ meta（只存块元数据）/ full（额外存块正文）
@@ -79,6 +81,7 @@ DEFAULTS: dict[str, Any] = {
     KEY_PUSH_DIRECTIONS: False,
     KEY_STAGE_EVERY: 10,
     KEY_RECENT_MEMORY_N: 3,
+    KEY_VOLUME_AGGREGATE_EVERY: 4,
 }
 
 DESCRIPTIONS: dict[str, str] = {
@@ -92,6 +95,7 @@ DESCRIPTIONS: dict[str, str] = {
     KEY_PUSH_DIRECTIONS: "把章后走向建议以卡片形式推送到对话区（2026-09-13 起默认下线，需手动开启）",
     KEY_STAGE_EVERY: "每累积多少章滚动压缩一次阶段摘要",
     KEY_RECENT_MEMORY_N: "注入下一章的最近章级记忆条数",
+    KEY_VOLUME_AGGREGATE_EVERY: "自动聚合时每多少章触发一次卷/全书级 LLM 压缩（篇收尾必定触发；0=仅篇收尾）",
     KEY_GLOBALREF_INJECT: "章节生成时注入全局条目库候选词与造物尺度（E4，命中惯例词防硬造）",
     KEY_AUDIT_CAPTURE: "上下文审计采集档位：off(默认不落库) / meta(只存块元数据) / full(额外存块正文)",
     KEY_AUDIT_KEEP: "上下文审计每个项目保留的最近条数（超出自动清理）",

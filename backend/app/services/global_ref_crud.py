@@ -257,11 +257,12 @@ def _scale_line(r) -> str:
 
 
 def build_injection_block(db: Session, *, genre: str | None,
-                          per_category: int = 8) -> str | None:
+                          per_category: int = 5) -> str | None:
     """E4 写作注入块：通用词候选（按类别只给名字）+ 类别尺度 + 使用要求。
 
     - 只走 inject_*（硬纪律②继承：reference_only / disabled 天然不可见）；
     - 候选只给名字不重复 brief（块要进 system，控体积；口径以条目库为准）；
+    - 每类默认只给 5 个候选（context-slim：原 8 个占 1500+ 字，按需取名够用即可）；
     - 条目全空返回 None，调用方不拼空块；
     - 题材家族映射见 _GENRE_FAMILY（玄幻项目吃仙侠池，都市等只吃通用池）。
     """

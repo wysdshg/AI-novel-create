@@ -10,6 +10,7 @@
 """
 import logging
 import os
+import re
 from sqlalchemy.orm import Session
 
 from app.core.context.budget import (
@@ -120,23 +121,49 @@ def layer_world(db: Session, project_id: str, volume_id: str | None = None,
                 head += f"，题材：{p.genre}"
             head += f"，已写 {p.chapter_count or 0} 章"
             lines.append(head)
-            if (p.summary or "").strip():
-                lines.append(f"全书梗概：{p.summary.strip()}")
 
+        # 三层概览去重（2026-12-27 context-slim）：拼接型概览（全书=各卷拼接、卷=各篇拼接）
+        # 会把同一段话重复三遍。这里先把「细层级原文」从粗层级里剥掉，再按 篇→卷→全书 注入。
+        art_name, art_sum = "", ""
+        vol_name, vol_sum = "", ""
         if article_id:
             a = db.query(ArticleORM).filter_by(id=article_id).first()
             if a:
-                if (a.summary or "").strip():
-                    lines.append(f"当前篇《{a.name}》概要：{a.summary.strip()}")
-                else:
+                art_name = a.name or ""
+                art_sum = (a.summary or "").strip()
+                if not art_sum:
                     lines.append(f"当前篇：《{a.name}》")
                 v = db.query(VolumeORM).filter_by(id=a.volume_id).first()
-                if v and (v.summary or "").strip():
-                    lines.append(f"当前卷《{v.name}》概要：{v.summary.strip()}")
+                if v:
+                    vol_name = v.name or ""
+                    vol_sum = (v.summary or "").strip()
         elif volume_id:
             v = db.query(VolumeORM).filter_by(id=volume_id).first()
-            if v and (v.summary or "").strip():
-                lines.append(f"当前卷《{v.name}》概要：{v.summary.strip()}")
+            if v:
+                vol_name = v.name or ""
+                vol_sum = (v.summary or "").strip()
+
+        proj_sum = ((p.summary or "").strip() if p else "")
+
+        def _strip_child(coarse: str, fine: str) -> str:
+            if coarse and fine and fine in coarse:
+                coarse = coarse.replace(fine, "")
+                coarse = re.sub(r"[；;]{2,}", "；", coarse).strip(" ；;，,\n")
+            return coarse
+
+        proj_sum = _strip_child(proj_sum, art_sum)
+        proj_sum = _strip_child(proj_sum, vol_sum)
+        vol_sum = _strip_child(vol_sum, art_sum)
+        # 剥完重复段后若卷/全书仍是同一段（单卷拼接常见），只留更具体的卷概览
+        if vol_sum and proj_sum and (proj_sum in vol_sum or vol_sum in proj_sum):
+            proj_sum = ""
+
+        if art_sum:
+            lines.append(f"当前篇《{art_name}》概要：{art_sum}")
+        if vol_sum:
+            lines.append(f"当前卷《{vol_name}》概要：{vol_sum}")
+        if proj_sum:
+            lines.append(f"全书梗概：{proj_sum}")
 
     _safe(_load)
 
@@ -277,6 +304,8 @@ def _render_character_full(db: Session, c: CharacterORM) -> str:
         head_bits.append(f"{c.age}岁")
     if c.current_level:
         head_bits.append(c.current_level)
+    if (c.status or "") in ("死亡", "陨落", "已死亡"):
+        head_bits.append("已死亡")
     out = [f"· {c.name}（{'，'.join(head_bits)}）"]
     if (c.personality or "").strip():
         out.append(f"  性格：{c.personality.strip()}")
@@ -325,26 +354,33 @@ def _render_character_brief(c: CharacterORM) -> str:
         bits.append(c.gender)
     if c.current_level:
         bits.append(c.current_level)
+    if (c.status or "") in ("死亡", "陨落", "已死亡"):
+        bits.append("已死亡")
     tail = (c.brief or c.personality or "").strip().replace("\n", " ")
     if len(tail) > 40:
         tail = tail[:40] + "…"
     return f"· {c.name}（{'，'.join(bits)}）{'— ' + tail if tail else ''}"
 
 
-def layer_characters(db: Session, project_id: str, focus_names: set[str] | None = None) -> Block | None:
+def layer_characters(db: Session, project_id: str, focus_names: set[str] | None = None,
+                     max_full: int = 8) -> Block | None:
+    """角色卡层：主角/主要角色 + 本章命中者全量，其余一行。
+
+    context-slim：全量卡上限默认 8 张（主角优先，其次按姓名排序的命中者），
+    避免图扩展命中一大圈人时角色块膨胀到 2000+ 字；其余降级为一行简写。
+    """
     focus_names = focus_names or set()
 
     def _load():
         rows = db.query(CharacterORM).filter_by(project_id=project_id).all()
         if not rows:
             return None
-        full_rows, brief_rows = [], []
-        for c in rows:
-            is_lead = (c.role_type or "") in ("主角", "主要角色")
-            if is_lead or (c.name in focus_names):
-                full_rows.append(c)
-            else:
-                brief_rows.append(c)
+        lead_rows = [c for c in rows if (c.role_type or "") in ("主角", "主要角色")]
+        focus_rows = [c for c in rows if c not in lead_rows and c.name in focus_names]
+        focus_rows.sort(key=lambda c: c.name or "")
+        full_rows = lead_rows + focus_rows[:max(0, max_full - len(lead_rows))]
+        full_ids = {c.id for c in full_rows}
+        brief_rows = [c for c in rows if c.id not in full_ids]
 
         parts: list[str] = []
         if full_rows:
@@ -405,6 +441,21 @@ def layer_entities(db: Session, project_id: str, focus: dict[str, set[str]] | No
     def _locations():
         rows = db.query(LocationORM).filter_by(project_id=project_id).all()
         if not rows:
+            # 2026-12-27 context-slim：地点表为空时（地点抽取仍走人工确认），
+            # 从最近章记忆的 locations 字段兜底列一份高频地点，避免 entities 块只剩势力。
+            mems = (
+                db.query(ChapterMemoryORM).filter_by(project_id=project_id)
+                .order_by(ChapterMemoryORM.chapter_no.desc()).limit(8).all()
+            )
+            cnt: dict[str, int] = {}
+            for m in mems:
+                for loc in (m.locations or []):
+                    name = str(loc).strip()
+                    if len(name) >= 2:
+                        cnt[name] = cnt.get(name, 0) + 1
+            if cnt:
+                top = sorted(cnt.items(), key=lambda x: (-x[1], x[0]))[:8]
+                sections.append("地点（近章出现）：" + "、".join(n for n, _ in top))
             return
         items = []
         for l in rows:
@@ -639,9 +690,7 @@ def layer_recent_memories(db: Session, project_id: str, chapter_no: int, limit: 
             piece = [f"第{m.chapter_no}章 {m.title or ''}：{(m.summary or '').strip()}"]
             if (m.ending_hook or "").strip():
                 piece.append(f"  结尾悬念：{m.ending_hook.strip()}")
-            if m.plot_points:
-                pts = "；".join(str(p) for p in m.plot_points[:4])
-                piece.append(f"  关键事件：{pts}")
+            # context-slim：plot_points（关键事件）与 summary 高度重复，不再重复注入
             items.append("\n".join(piece))
         return "\n".join(items)
 
