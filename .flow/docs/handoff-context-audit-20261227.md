@@ -39,15 +39,21 @@
 4. 审计页按场景筛选能看到 plan / character / discussion / ingest 记录；点「查看」看块与 runtime
 5. 通过后：`git checkout main && git merge feat/context-audit`（或让我来做），再推送远程
 
-## 待解决清单（审计验收发现，2026-12-27 用户提出，尚未修）
+## 待解决清单（审计验收发现，2026-12-27 用户提出）
 
-### A. 篇规划模板只送骨架、缺「起承转合」内容（待修）
+> 2026-12-27：A/B 已在分支 `fix/plan-template-content` 实现（待用户验收后合 main）——
+> A：模板按 phase/beat 注入 variants 走法概要（每模板默认 ≤1800 字，配置 `plan.template_variants` /
+> `plan.template_variants_chars`），审计 templates 块与 prompt 共用同一份文本；
+> B：篇规划默认开思考（配置 `plan.enable_thinking` / `plan.thinking_max_tokens`，默认 16000/600s），
+> 审计 runtime 记录 `enable_thinking`/`max_tokens`/`timeout`。
+
+### A. 篇规划模板只送骨架、缺「起承转合」内容（已修：fix/plan-template-content，待验收）
 - 现状：`plan_crud._plan_prompt`（L274-304）对模板只注入 `name/logline/rhythm + 各 phase 的 beat 名`，**不送 variants 的走法 desc（起承转合内容）**——这是 2026-09-13 为省 token 做的瘦身（当时理由：structure JSON 4062~6620 字，variants 占大部分）。
 - 问题：AI 拿不到模板走法，规划时起不到参考作用（审计 scene=plan 的 `templates` 块也只显示 logline）。
 - 修法建议：按 phase 送「走法概要」（每 phase 的 desc 或代表 variant 的四段走法），不送整坨 JSON；控字数（约 ≤1500~2000 字/模板）、可配开关；同时更新 `_record_plan_audit` 的 `templates` 块，与实际发送内容一致。
 - 归属分支：建议单独小分支 `fix/plan-template-content`（改动小、收益直接），或并入 `refactor/context-slim`。
 
-### B. 篇规划思考默认关闭，需打开（待修）
+### B. 篇规划思考默认关闭，需打开（已修：fix/plan-template-content，待验收）
 - 现状：`plot_import._ds_post` 固定 `thinking: {"type":"disabled"}`（注释：2026-09-11 实测开着会吃光 2000 token 预算）；plan_crud 注释也写「thinking disabled」。
 - 需求：篇规划打开思考（强语义任务，与魔搭 `_ms_post(thinking=True)` 同理）；需同时给足 `max_tokens`（reasoning 与 content 共预算，给少了 content 空）、放宽 timeout；审计 runtime 的 `enable_thinking` 要如实记录；建议加配置开关。
 - 归属分支：与 A 同分支 `fix/plan-template-content`。

@@ -509,3 +509,54 @@ class TestTemplateVariantsInjection:
         assert "退婚立局" in seen["prompt"]
         assert "主角被退婚当众羞辱" not in seen["prompt"], "开关关闭后不注入走法"
 
+
+class TestPlanThinking:
+    """fix/plan-template-content B：篇规划默认开启思考，预算/超时同步放宽，审计如实记录。"""
+
+    def test_thinking_enabled_by_default(self, test_db, proj, with_key, monkeypatch):
+        seen = {}
+
+        def _fake(key, content, **kw):
+            seen.update(kw)
+            return _payload()
+
+        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
+        assert seen.get("thinking") is True, "篇规划默认要开思考"
+        assert seen["max_tokens"] >= 10000, "reasoning 与 content 共用预算，必须给足"
+        assert seen["timeout"] >= 600, "开思考要放宽超时"
+
+    def test_thinking_switch_off_restores_old_budget(self, test_db, proj, with_key, monkeypatch):
+        app_config.set_value(test_db, app_config.KEY_PLAN_THINKING, False)
+        seen = {}
+
+        def _fake(key, content, **kw):
+            seen.update(kw)
+            return _payload()
+
+        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
+        assert seen.get("thinking") is False
+        assert seen["max_tokens"] == 6000 and seen["timeout"] == 300
+
+    def test_thinking_max_tokens_configurable(self, test_db, proj, with_key, monkeypatch):
+        app_config.set_value(test_db, app_config.KEY_PLAN_THINKING_MAX_TOKENS, 20000)
+        seen = {}
+
+        def _fake(key, content, **kw):
+            seen.update(kw)
+            return _payload()
+
+        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
+        assert seen["max_tokens"] == 20000
+
+    def test_audit_runtime_records_thinking(self, test_db, proj, with_key, monkeypatch):
+        app_config.set_value(test_db, app_config.KEY_AUDIT_CAPTURE, "full")
+        monkeypatch.setattr(plan_crud, "_ds_post", lambda k, c, **kw: _payload())
+        plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
+        row = test_db.query(ContextAuditORM).filter_by(scene="plan").one()
+        assert row.runtime["enable_thinking"] is True
+        assert row.runtime["max_tokens"] >= 10000
+        assert row.runtime["timeout"] >= 600
+

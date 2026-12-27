@@ -16,7 +16,8 @@ Phase 7.3.5（2026-09-13）新增两块，全部**零 LLM 成本**：
 - **篇间交接差集**：`carryover_check` 取"上一次写作位置"最后 3 章的角色并集，
   与本篇计划引用做差集 → **警告**（非报错），让作者三选一（交代离场/安排出场/忽略）。
 
-模型：DeepSeek V4.1 Flash（`thinking disabled`）—— 计划是强语义任务（升档），调用次数少。
+模型：DeepSeek V4.1 Flash（默认开启思考，配置 `plan.enable_thinking` 可关）——
+计划是强语义任务（升档），调用次数少。
 """
 import copy
 import json
@@ -274,6 +275,10 @@ def resident_quota(active_count: int) -> int:
 
 PLAN_VARIANT_BUDGET_DEFAULT = 1800
 PLAN_VARIANTS_PER_BEAT = 2
+PLAN_THINKING_MAX_TOKENS_DEFAULT = 16000
+PLAN_THINKING_TIMEOUT = 600
+PLAN_NO_THINKING_MAX_TOKENS = 6000
+PLAN_NO_THINKING_TIMEOUT = 300
 
 
 def _template_blocks_text(templates: list[dict], mode: str = "hint", *,
@@ -448,12 +453,18 @@ def _valid_lines(lines) -> list[dict]:
 def _plan_llm_with_retry(ctx: dict, templates: list[dict], hint: str,
                          n_chapters: int, resident_quota: int | None, mode: str,
                          *, key: str, attempts: int = 2,
-                         prompt_text: str | None = None) -> dict:
+                         prompt_text: str | None = None,
+                         enable_thinking: bool = False,
+                         max_tokens: int = PLAN_NO_THINKING_MAX_TOKENS,
+                         timeout: int = PLAN_NO_THINKING_TIMEOUT) -> dict:
     """调模型出计划，**解析失败自动重试 1 次**（DEV-P3a ③）。
 
     P3 实测：首次调用返回的行解析不出来 → 直接 400 给作者看；同一 prompt 重跑即成功。
     模型输出是随机的，一次抖动不该让作者白点一次「生成计划」。
     只重试 1 次（不是无限重试）：仍失败说明是真问题，该报错让作者/PM 看见。
+
+    `enable_thinking`（2026-12-27 加）：篇规划开思考时由调用方同步给足
+    `max_tokens`（reasoning 与 content 共用预算）与 `timeout`。
 
     返回 `parse_json_loose` 的结果 + `_attempts`（实际用了几次）+ `_raw`（最后一次原始
     输出，落 `raw_ai["last"]` 用）。两者都是下划线私有键，调用方 pop 掉。
@@ -462,8 +473,9 @@ def _plan_llm_with_retry(ctx: dict, templates: list[dict], hint: str,
     prompt = prompt_text if prompt_text is not None else _plan_prompt(
         ctx, templates, hint, n_chapters, resident_quota, mode=mode)
     for i in range(1, attempts + 1):
-        last_raw = _ds_post(key, prompt,
-                            max_tokens=6000, on_usage=make_usage_cb("ds_plan")) or ""
+        last_raw = _ds_post(key, prompt, max_tokens=max_tokens, timeout=timeout,
+                            thinking=enable_thinking,
+                            on_usage=make_usage_cb("ds_plan")) or ""
         data = parse_json_loose(last_raw) or {}
         if _valid_lines(data.get("lines")):
             if i > 1:
@@ -480,7 +492,10 @@ def _record_plan_audit(db: Session, project_id: str, article_id: str, prompt_tex
                        account: dict, elapsed: float, *, status: str = "ok",
                        error: str | None = None, attempts: int | None = None,
                        output_preview: str | None = None,
-                       template_text: str | None = None) -> None:
+                       template_text: str | None = None,
+                       enable_thinking: bool = False,
+                       max_tokens: int | None = None,
+                       timeout: int | None = None) -> None:
     """篇规划上下文审计（feat/context-audit 多场景 · scene=plan）。
 
     记录本次规划实际发出去的东西：完整 prompt / 作者口述 / 模板参考（骨架+走法，
@@ -523,7 +538,9 @@ def _record_plan_audit(db: Session, project_id: str, article_id: str, prompt_tex
             db, project_id=project_id, blocks=blocks, scene="plan", article_id=article_id,
             runtime={
                 "model_name": model_name, "vendor": "deepseek",
-                "enable_thinking": False,
+                "enable_thinking": bool(enable_thinking),
+                "max_tokens": max_tokens,
+                "timeout": timeout,
                 "status": status, "error": error,
                 "duration_ms": int(elapsed * 1000),
                 "attempts": attempts,
@@ -573,17 +590,34 @@ def generate_plan(db: Session, project_id: str, article_id: str, *,
                                      include_variants=include_variants,
                                      variant_budget=variant_budget)
 
+    plan_thinking = bool(app_config.get(db, app_config.KEY_PLAN_THINKING, True))
+    if plan_thinking:
+        try:
+            plan_max_tokens = int(app_config.get(
+                db, app_config.KEY_PLAN_THINKING_MAX_TOKENS,
+                PLAN_THINKING_MAX_TOKENS_DEFAULT) or PLAN_THINKING_MAX_TOKENS_DEFAULT)
+        except (TypeError, ValueError):
+            plan_max_tokens = PLAN_THINKING_MAX_TOKENS_DEFAULT
+        plan_timeout = PLAN_THINKING_TIMEOUT
+    else:
+        plan_max_tokens = PLAN_NO_THINKING_MAX_TOKENS
+        plan_timeout = PLAN_NO_THINKING_TIMEOUT
+    _audit_llm_kw = dict(enable_thinking=plan_thinking, max_tokens=plan_max_tokens,
+                         timeout=plan_timeout, template_text=_tpl_section)
+
     _t_plan = time.monotonic()
     _plan_prompt_text = _plan_prompt(ctx, templates, hint, n_chapters, quota, mode=mode,
                                      template_section=_tpl_section)
     try:
         data = _plan_llm_with_retry(ctx, templates, hint, n_chapters, quota, mode, key=key,
-                                    prompt_text=_plan_prompt_text)
+                                    prompt_text=_plan_prompt_text,
+                                    enable_thinking=plan_thinking,
+                                    max_tokens=plan_max_tokens, timeout=plan_timeout)
     except Exception as e:
         _record_plan_audit(db, project_id, article_id, _plan_prompt_text, ctx, templates,
                            hint, mode, account, time.monotonic() - _t_plan,
                            status="error", error=f"{type(e).__name__}: {e}",
-                           template_text=_tpl_section)
+                           **_audit_llm_kw)
         raise
     _plan_elapsed = time.monotonic() - _t_plan
     _plan_attempts = data.pop("_attempts", None)
@@ -593,12 +627,11 @@ def generate_plan(db: Session, project_id: str, article_id: str, *,
         _record_plan_audit(db, project_id, article_id, _plan_prompt_text, ctx, templates,
                            hint, mode, account, _plan_elapsed, status="error",
                            error="模型未输出有效行", attempts=_plan_attempts,
-                           output_preview=raw, template_text=_tpl_section)
+                           output_preview=raw, **_audit_llm_kw)
         raise RuntimeError(f"计划生成失败：模型未输出有效行；raw 前 200 字: {raw[:200]!r}")
     _record_plan_audit(db, project_id, article_id, _plan_prompt_text, ctx, templates,
                        hint, mode, account, _plan_elapsed, status="ok",
-                       attempts=_plan_attempts, output_preview=raw,
-                       template_text=_tpl_section)
+                       attempts=_plan_attempts, output_preview=raw, **_audit_llm_kw)
     # S2②：舞台切换判断（换地图/新舞台 → 新角色名额放宽 + 前 2 章先铺人）
     stage_change = bool(data.get("stage_change"))
 

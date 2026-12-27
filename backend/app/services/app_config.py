@@ -49,6 +49,10 @@ KEY_AUDIT_KEEP = "debug.capture_keep"
 KEY_PLAN_TEMPLATE_VARIANTS = "plan.template_variants"
 # 每个模板注入的走法概要字数上限
 KEY_PLAN_TEMPLATE_BUDGET = "plan.template_variants_chars"
+# 篇规划是否开启模型思考（强语义任务；开启后 max_tokens/timeout 自动放宽）
+KEY_PLAN_THINKING = "plan.enable_thinking"
+# 篇规划开启思考时的 max_tokens（reasoning 与 content 共用预算）
+KEY_PLAN_THINKING_MAX_TOKENS = "plan.thinking_max_tokens"
 
 DEFAULTS: dict[str, Any] = {
     KEY_CONTEXT_BUDGET: "standard",
@@ -63,6 +67,8 @@ DEFAULTS: dict[str, Any] = {
     KEY_AUDIT_KEEP: 200,
     KEY_PLAN_TEMPLATE_VARIANTS: True,
     KEY_PLAN_TEMPLATE_BUDGET: 1800,
+    KEY_PLAN_THINKING: True,
+    KEY_PLAN_THINKING_MAX_TOKENS: 16000,
     # ⬇ 2026-09-13 用户拍板下线：走向卡片不再每章自动推到对话区。
     #   代码全保留（抽取 prompt 的 next_directions 字段、_render_directions、推送块均未动），
     #   恢复方式：把此处改回 True，或在设置页 / DB app_configs 落一行
@@ -88,6 +94,8 @@ DESCRIPTIONS: dict[str, str] = {
     KEY_AUDIT_KEEP: "上下文审计每个项目保留的最近条数（超出自动清理）",
     KEY_PLAN_TEMPLATE_VARIANTS: "篇规划时把模板走法概要（起承转合）注入提示词（关掉只送骨架节拍名）",
     KEY_PLAN_TEMPLATE_BUDGET: "篇规划每个模板注入的走法概要字数上限（约 1500~2000，超出截断）",
+    KEY_PLAN_THINKING: "篇规划时开启模型思考（强语义任务；开启后 max_tokens/timeout 自动放宽）",
+    KEY_PLAN_THINKING_MAX_TOKENS: "篇规划开启思考时的 max_tokens（reasoning 与 content 共用预算）",
 }
 
 
