@@ -5,6 +5,10 @@
 
 ---
 
+## 2026-12-27
+
+- **[CTX-AUDIT-1] 上下文审计底座（feat/context-audit 第 1 步）**：新增 `context_audits` 表（一次生成一行、追加写，blocks JSON 结构化块列表，预留 scene/batch_id/trace_id）+ 服务 `context_audit.py`（`capture_level` / `record` / `list_audits` / `get_audit`，三档采集 off/meta/full，full 单块上限 8000 字截断标记，每项目保留最近 N 条自动清理，异常吞掉不拖主链）+ 配置键 `debug.capture_prompts`（默认 off）/ `debug.capture_keep`（默认 200）；单测 8 例，全量 900 绿。尚未接生成链路（第 2 步）。
+
 ## 2026-10-15
 
 - **[DEV-TPLLIST2] 模板库分页+过滤下沉收官 ✅（增量 facets v2，PM 独立复算全过）**。`GET /plot-templates` 加 `limit/offset/tag/book`（返回 `{items,total}`；**limit=0 默认全量**——PlanView 骨架下拉 1105 零变化，单测守卫）；tag/book 过滤 Python 层下沉（口径与前端 tagFilter/srcBooks 逐字等价：tag 双形态/book 双形态）；排序加 `id` 决胜键（实测 16 组 updated_at 并列，防连翻重漏）；新增 `GET /plot-templates/facets` v2 契约（books+键大类/子事件候选+**class_subs 二级联动映射**+**genre_tags_all**）；前端 el-pagination 翻页+切筛选回第 1 页+切页清已选，题材下拉四组恢复（键大类 57/来源 3/朝代 11/状态标记 17）、子事件联动收窄恢复（秘境夺宝 144→5）。limit=50 单次 **30,700B**。单测 **41 绿**（limit=0 守卫/分页边界/facets v2）、build 绿、PM 复算：四边界/连翻 23 页无重漏/tag 70+34/book 226/组合 10+0+6（库侧独立复算一致）/facets 五字段口径全对。过程：执行方纠 PM 算术 slip（第三次——offset=1050→50 满页非 55）、PM facets 契约缺陷 v2 扩容自纠（分组留前端却断原料）。遗留 backlog：search 端点投影化+gzip、cast 全空/arc_refs 全空显示现象。
