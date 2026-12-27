@@ -46,6 +46,8 @@ runtime：第 8 章总耗时 107.5s / 首字延迟 92.9s / 思考 13052 字；�
 
 ## 2. refactor/context-slim（上下文瘦身）
 
+> 2026-12-27：已合入 main（`8926893`）——task 7567→269 字、fewshot 迁预置 SKILL「正文形态与常识示范」、卷/全书级 LLM 概览压缩（`memory.volume_aggregate_every` 默认 4）+ 三层概览去重、GraphRAG/参考资料/角色/近期记忆去重与上限、entities 地点兜底、globalref 每类 5 个；实测 28299→17876（玄幻）/14691（历史）字。详见 `.flow/docs/handoff-context-slim-20261227.md`。
+
 - **task 瘦身**：`builder.py` L312-499 硬编码 fewshot（分段形态示范/对话形态示范/描写对照示范/语体表对照/感官与行为常识/人情世故与身份差/角色认知边界），且与 skills 重复（对话规则/防复读/节奏引擎各写一遍）；迁到 SKILL 或示例字段，task 只留本章任务（要点/节拍/字数/钩子/新角色）。
 - **概览**：`ingestion.aggregate_overview` L713-790 auto 时只有篇级 LLM 压缩，卷/小说级 `_concat_summary` 拼接（cap 600/800）；改卷级 LLM 压缩（篇收尾/每 N 章触发控成本）+ 注入去重。
 - **globalref** 按需/按类别（与 1 联动）。
