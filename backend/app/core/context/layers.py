@@ -362,20 +362,25 @@ def _render_character_brief(c: CharacterORM) -> str:
     return f"· {c.name}（{'，'.join(bits)}）{'— ' + tail if tail else ''}"
 
 
-def layer_characters(db: Session, project_id: str, focus_names: set[str] | None = None) -> Block | None:
+def layer_characters(db: Session, project_id: str, focus_names: set[str] | None = None,
+                     max_full: int = 8) -> Block | None:
+    """角色卡层：主角/主要角色 + 本章命中者全量，其余一行。
+
+    context-slim：全量卡上限默认 8 张（主角优先，其次按姓名排序的命中者），
+    避免图扩展命中一大圈人时角色块膨胀到 2000+ 字；其余降级为一行简写。
+    """
     focus_names = focus_names or set()
 
     def _load():
         rows = db.query(CharacterORM).filter_by(project_id=project_id).all()
         if not rows:
             return None
-        full_rows, brief_rows = [], []
-        for c in rows:
-            is_lead = (c.role_type or "") in ("主角", "主要角色")
-            if is_lead or (c.name in focus_names):
-                full_rows.append(c)
-            else:
-                brief_rows.append(c)
+        lead_rows = [c for c in rows if (c.role_type or "") in ("主角", "主要角色")]
+        focus_rows = [c for c in rows if c not in lead_rows and c.name in focus_names]
+        focus_rows.sort(key=lambda c: c.name or "")
+        full_rows = lead_rows + focus_rows[:max(0, max_full - len(lead_rows))]
+        full_ids = {c.id for c in full_rows}
+        brief_rows = [c for c in rows if c.id not in full_ids]
 
         parts: list[str] = []
         if full_rows:
@@ -685,9 +690,7 @@ def layer_recent_memories(db: Session, project_id: str, chapter_no: int, limit: 
             piece = [f"第{m.chapter_no}章 {m.title or ''}：{(m.summary or '').strip()}"]
             if (m.ending_hook or "").strip():
                 piece.append(f"  结尾悬念：{m.ending_hook.strip()}")
-            if m.plot_points:
-                pts = "；".join(str(p) for p in m.plot_points[:4])
-                piece.append(f"  关键事件：{pts}")
+            # context-slim：plot_points（关键事件）与 summary 高度重复，不再重复注入
             items.append("\n".join(piece))
         return "\n".join(items)
 

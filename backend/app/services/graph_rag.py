@@ -187,15 +187,15 @@ def _render(blocks: dict, include_characters: bool = True) -> str:
     if include_characters and blocks.get("dead"):
         parts.append("【已死亡角色（只作提及，不可复活、不可再行动）】\n" + "\n".join(blocks["dead"]))
     if blocks.get("skills"):
-        parts.append("【相关技能】\n" + "\n".join(blocks["skills"][:10]))
+        parts.append("【相关技能】\n" + "\n".join(blocks["skills"][:8]))
     if blocks.get("items"):
-        parts.append("【相关物品】\n" + "\n".join(blocks["items"][:15]))
+        parts.append("【相关物品】\n" + "\n".join(blocks["items"][:10]))
     if blocks.get("factions"):
-        parts.append("【相关势力】\n" + "\n".join(blocks["factions"][:10]))
+        parts.append("【相关势力】\n" + "\n".join(blocks["factions"][:8]))
     if blocks.get("locations"):
-        parts.append("【相关地点】\n" + "\n".join(blocks["locations"][:10]))
+        parts.append("【相关地点】\n" + "\n".join(blocks["locations"][:8]))
     if blocks.get("relations"):
-        parts.append("【关系网（一跳）】\n" + "\n".join(blocks["relations"][:20]))
+        parts.append("【关系网（一跳）】\n" + "\n".join(blocks["relations"][:15]))
     return "\n\n".join(parts)
 
 

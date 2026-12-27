@@ -7,6 +7,7 @@
 
 ## 2026-12-27
 
+- **[CTX-SLIM-4] 二次瘦身（refactor/context-slim 第 4 步）**：`layer_characters` 全量卡上限默认 8 张（主角优先、其余命中者按名排序，超出降为一行简写）；`layer_recent_memories` 去掉与 summary 重复的「关键事件」行（保留摘要+结尾悬念）；`pick_relevant` 篇章摘要限长 1200 字；`graph_rag` 渲染上限收窄（技能 8/物品 10/势力地点 8/关系 15）；迁移后的「正文形态与常识示范」SKILL 精简至约 2440 字；生产库副本实测第 8 章上下文 28299 → 17876 字（玄幻）/ 14691 字（题材改为历史后）。
 - **[CTX-SLIM-3] 块间去重 + entities 兜底 + globalref 控量（refactor/context-slim 第 3 步）**：GraphRAG 新增 `include_characters=False`（章节/商讨 builder 传 false：人物卡已由 `layer_characters` 注入，只补技能/物品/势力/地点/关系网，关系网上限 20/物品 15，死亡角色改在角色块标「已死亡」）；`reference_crud.pick_relevant` 新增 `exclude_chapter_nos`，篇章摘要剥离最近 N 章（已由 `recent_memory` 覆盖）；`layer_entities` 地点表为空时用最近章记忆 locations 兜底列高频地点；`globalref.build_injection_block` 每类候选 8→5；单测 +5。
 - **[CTX-SLIM-2] 概览卷级 LLM 压缩 + 世界观三层概览去重（refactor/context-slim 第 2 步）**：`ingestion.aggregate_overview` 自动模式在「篇收尾（已确认规划的行数都已写完）」或「卷内每 N 章（新增配置 `memory.volume_aggregate_every`，默认 4）」时对卷/全书级做 LLM 压缩（其余时候保留已有精修概览，不再每章拼接覆盖），手动刷新仍三级全 LLM；`layers.layer_world` 注入时把细层级原文从粗层级概览中剥离（全书/卷/篇拼接型概览不再重复三遍）；单测 +5。
 - **[CTX-SLIM-1] task 块瘦身 + fewshot 迁 SKILL（refactor/context-slim 第 1 步）**：`builder.py` 的「本章任务」块删去约 7000 字硬编码 fewshot/方法论（分段形态/对话形态/描写对照/语体表/感官常识/人情世故/角色认知边界）与重复的写作纪律行，只留本章任务（要点/字数/主线约束）；这些示范迁入预置 SKILL「正文形态与常识示范」（`seed_skills.py`，trigger=chapter、通用类、priority 250，可编辑/可禁用，启动幂等安装）；`BASE_SYSTEM` 第 5 条与「章末钩子不是每章必须」对齐。

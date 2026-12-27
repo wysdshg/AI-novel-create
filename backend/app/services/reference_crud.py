@@ -704,11 +704,12 @@ def pick_relevant(
         text = (d.content_text or "").strip()
         if not text:
             continue
-        # context-slim：最近 N 章已由 recent_memory 注入，篇章摘要里这些章段剥掉
+        # context-slim：最近 N 章已由 recent_memory 注入，篇章摘要里这些章段剥掉；
+        # 剩余早期章节摘要也限长（默认 1200 字），避免随章数线性膨胀
         text = _strip_excluded_chapters(text, exclude_chapter_nos or set())
         if not text.strip():
             continue
-        blocks.append(f"【本篇已写剧情摘要】\n{text[:per_doc_chars * 2]}")
+        blocks.append(f"【本篇已写剧情摘要】\n{text[:min(per_doc_chars * 2, 1200)]}")
         detail.append({"id": d.id, "filename": d.filename, "score": None, "reason": "本篇剧情摘要（必备）"})
 
     kw_score_of = {d.id: s for s, d in kw_scored}
