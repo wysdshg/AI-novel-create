@@ -7,9 +7,9 @@ import json
 import pytest
 
 import app.core.database as dbmod
-from app.models.orm import (ArticlePlanORM, ArticleORM, VolumeORM, ProjectORM,
-                          CharacterORM, PlotTemplateORM)
-from app.services import plan_crud
+from app.models.orm import (ArticlePlanORM, ArticleORM, ContextAuditORM, VolumeORM,
+                          ProjectORM, CharacterORM, PlotTemplateORM)
+from app.services import app_config, plan_crud
 
 
 @pytest.fixture()
@@ -436,4 +436,127 @@ class TestRefineHint:
         self._spy(monkeypatch, reply="   ")
         with pytest.raises(RuntimeError):
             plan_crud.refine_hint(test_db, proj["pid"], proj["aid"])
+
+
+class TestTemplateVariantsInjection:
+    """fix/plan-template-content A：篇规划模板注入走法概要（起承转合 desc）。"""
+
+    DESC = "起：主角被退婚当众羞辱。｜承：偶得老者遗物。｜转：苦修实力暴涨。｜合：三年之约当众打脸。"
+
+    def _tpl_dict(self, desc=None):
+        return {"name": "退婚逆袭", "logline": "退婚流开局打脸", "rhythm": "先抑后扬",
+                "structure": {"phases": [{"phase": "起", "beats": [
+                    {"beat": "退婚立局", "variants": [
+                        {"src": "A书", "how": "退婚逆袭", "desc": desc or self.DESC}]}]}]}}
+
+    def _tpl_row(self, desc=None):
+        d = self._tpl_dict(desc)
+        return PlotTemplateORM(id="t1", name=d["name"], scale="arc", status="active",
+                               logline=d["logline"], rhythm=d["rhythm"],
+                               structure=d["structure"])
+
+    def test_prompt_injects_variant_desc(self):
+        p = plan_crud._plan_prompt({}, [self._tpl_dict()], "退婚流", 3)
+        assert "退婚立局" in p, "节拍名必须保留（模型靠它填 template_ref）"
+        assert "走法：" in p and "主角被退婚当众羞辱" in p, "走法概要要进 prompt"
+
+    def test_switch_off_keeps_beat_name_only(self):
+        p = plan_crud._plan_prompt({}, [self._tpl_dict()], "退婚流", 3,
+                                   include_variants=False)
+        assert "退婚立局" in p
+        assert "主角被退婚当众羞辱" not in p
+
+    def test_budget_truncates_variants(self):
+        long_desc = "起：" + "甲" * 500
+        p = plan_crud._plan_prompt({}, [self._tpl_dict(desc=long_desc)], "x", 3,
+                                   variant_budget=80)
+        assert "甲" * 100 not in p, "走法超出预算必须截断"
+        assert "…" in p and "已达字数上限" in p
+        assert "退婚立局" in p, "截断走法不影响节拍名"
+
+    def test_generate_plan_sends_variants_and_audit_records_it(
+            self, test_db, proj, with_key, monkeypatch):
+        app_config.set_value(test_db, app_config.KEY_AUDIT_CAPTURE, "full")
+        test_db.add(self._tpl_row())
+        test_db.commit()
+        seen = {}
+
+        def _fake(key, content, **kw):
+            seen["prompt"] = content
+            return _payload()
+
+        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        plan_crud.generate_plan(test_db, proj["pid"], proj["aid"], template_id="t1")
+        assert "主角被退婚当众羞辱" in seen["prompt"], "实际发出去的 prompt 要带模板走法"
+        row = test_db.query(ContextAuditORM).filter_by(scene="plan").one()
+        blk = next(b for b in row.blocks if b["key"] == "templates")
+        assert "主角被退婚当众羞辱" in blk["content"], "审计 templates 块与实际发送一致"
+        assert "退婚立局" in blk["content"]
+
+    def test_generate_plan_switch_and_budget_from_config(
+            self, test_db, proj, with_key, monkeypatch):
+        app_config.set_value(test_db, app_config.KEY_PLAN_TEMPLATE_VARIANTS, False)
+        test_db.add(self._tpl_row())
+        test_db.commit()
+        seen = {}
+
+        def _fake(key, content, **kw):
+            seen["prompt"] = content
+            return _payload()
+
+        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        plan_crud.generate_plan(test_db, proj["pid"], proj["aid"], template_id="t1")
+        assert "退婚立局" in seen["prompt"]
+        assert "主角被退婚当众羞辱" not in seen["prompt"], "开关关闭后不注入走法"
+
+
+class TestPlanThinking:
+    """fix/plan-template-content B：篇规划默认开启思考，预算/超时同步放宽，审计如实记录。"""
+
+    def test_thinking_enabled_by_default(self, test_db, proj, with_key, monkeypatch):
+        seen = {}
+
+        def _fake(key, content, **kw):
+            seen.update(kw)
+            return _payload()
+
+        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
+        assert seen.get("thinking") is True, "篇规划默认要开思考"
+        assert seen["max_tokens"] >= 10000, "reasoning 与 content 共用预算，必须给足"
+        assert seen["timeout"] >= 600, "开思考要放宽超时"
+
+    def test_thinking_switch_off_restores_old_budget(self, test_db, proj, with_key, monkeypatch):
+        app_config.set_value(test_db, app_config.KEY_PLAN_THINKING, False)
+        seen = {}
+
+        def _fake(key, content, **kw):
+            seen.update(kw)
+            return _payload()
+
+        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
+        assert seen.get("thinking") is False
+        assert seen["max_tokens"] == 6000 and seen["timeout"] == 300
+
+    def test_thinking_max_tokens_configurable(self, test_db, proj, with_key, monkeypatch):
+        app_config.set_value(test_db, app_config.KEY_PLAN_THINKING_MAX_TOKENS, 20000)
+        seen = {}
+
+        def _fake(key, content, **kw):
+            seen.update(kw)
+            return _payload()
+
+        monkeypatch.setattr(plan_crud, "_ds_post", _fake)
+        plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
+        assert seen["max_tokens"] == 20000
+
+    def test_audit_runtime_records_thinking(self, test_db, proj, with_key, monkeypatch):
+        app_config.set_value(test_db, app_config.KEY_AUDIT_CAPTURE, "full")
+        monkeypatch.setattr(plan_crud, "_ds_post", lambda k, c, **kw: _payload())
+        plan_crud.generate_plan(test_db, proj["pid"], proj["aid"])
+        row = test_db.query(ContextAuditORM).filter_by(scene="plan").one()
+        assert row.runtime["enable_thinking"] is True
+        assert row.runtime["max_tokens"] >= 10000
+        assert row.runtime["timeout"] >= 600
 

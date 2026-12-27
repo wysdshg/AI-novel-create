@@ -402,6 +402,25 @@ class TestArcProvider:
         assert captured["body"]["model"] == pi.MS_MODEL
         assert captured["body"]["max_tokens"] == 123
 
+    def test_ds_post_thinking_toggle(self, monkeypatch):
+        """_ds_post 默认关思考；thinking=True 时发顶层 thinking.type=enabled。"""
+        captured = {}
+
+        def fake_chat(url, key, body, **kw):
+            captured["body"] = body
+            captured["timeout"] = kw.get("timeout")
+            return "{}"
+        monkeypatch.setattr(pi, "GW_ACTIVE", False)
+        monkeypatch.setattr(pi, "_chat_post", fake_chat)
+
+        pi._ds_post("k", "hello")
+        assert captured["body"]["thinking"] == {"type": "disabled"}
+
+        pi._ds_post("k", "hello", max_tokens=16000, timeout=600, thinking=True)
+        assert captured["body"]["thinking"] == {"type": "enabled"}
+        assert captured["body"]["max_tokens"] == 16000
+        assert captured["timeout"] == 600
+
 
 class TestUsageCbVendorMapping:
     """记账回调的 scene→vendor/model 映射（2026-09-15 修：新增 ms_ 前缀）。

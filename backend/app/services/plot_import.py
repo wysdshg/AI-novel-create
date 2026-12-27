@@ -542,9 +542,7 @@ def _stream_text(url: str, key: str, body: dict, *, timeout: int = GW_STREAM_TIM
                 piece = delta.get("content") or ""
                 if piece:
                     parts.append(piece)
-                elif (delta.get("reasoning_content") or delta.get("reasoning")):
-                    # 关思考的模型不该产出 reasoning；真产出了也不当正文（宁可空也不要污染）
-                    logger.info("[plot_import.stream] 收到 reasoning 片段但无正文，忽略")
+                # 思考模式下的 reasoning_content 片段不进正文（直接忽略，不逐块打日志）
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "ignore")[:200]
         raise RuntimeError(f"网关/厂商返回 HTTP {e.code}: {detail}") from e
@@ -714,11 +712,14 @@ def _read_key(db: Session, config_key: str) -> str | None:
 
 def _ds_post(key: str, user_content: str, *, max_tokens: int = 3000,
              temperature: float = 0.2, timeout: int = 300,
-             rate: RateLimiter | None = None, on_usage=None) -> str:
-    """DeepSeek V4.1 Flash（**关闭思考**）。
+             rate: RateLimiter | None = None, on_usage=None,
+             thinking: bool = False) -> str:
+    """DeepSeek V4.1 Flash（默认**关闭思考**，`thinking=True` 可开启）。
 
     实测（2026-09-11）：`deepseek-flash` 默认思考开，2000 token 预算全被 reasoning 吃光、
     content 返回空且耗时 10.7s；加 `thinking={"type":"disabled"}` 后 **1.7s** 拿到完整 JSON。
+    `thinking=True`（2026-12-27 加，篇规划用）：强语义任务开思考质量更高，但 reasoning
+    与 content 共用 max_tokens 预算，调用方必须同时给足 max_tokens 并放宽 timeout。
 
     `on_usage`（2026-09-13 加）：DeepSeek 回传 `usage.prompt_cache_hit_tokens` /
     `prompt_cache_miss_tokens` —— 这两档单价差 50 倍，必须落库才能做成本分析。
@@ -728,7 +729,7 @@ def _ds_post(key: str, user_content: str, *, max_tokens: int = 3000,
         "messages": [{"role": "user", "content": user_content}],
         "max_tokens": max_tokens,
         "temperature": temperature,
-        "thinking": {"type": "disabled"},
+        "thinking": {"type": "enabled" if thinking else "disabled"},
     }
     base = GW_BASE if GW_ACTIVE else DS_BASE
     url = base + "/chat/completions"
