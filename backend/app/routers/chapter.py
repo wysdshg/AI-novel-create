@@ -25,8 +25,8 @@ from app.core.database import get_session
 from app.core import database as _db
 from app.core.context import build_chapter_messages
 from app.services import (
-    app_config, article_crud, chapter_crud, eval_crud, feedback_crud, humanizer,
-    ingestion, model_crud, reference_crud, usage_crud,
+    app_config, article_crud, chapter_crud, context_audit, eval_crud, feedback_crud,
+    humanizer, ingestion, model_crud, reference_crud, usage_crud,
 )
 from app.core.gateway.registry import get_adapter
 from app.models.orm import ReferenceDocORM, ChapterORM
@@ -468,6 +468,30 @@ def generate_chapter(project_id: str, body: GenerateRequest, db: Session = Depen
         # Phase 4.2：本次生成的链路 id。会写进用量记录 + 日志 + done 事件，
         # 使「前端看到的那次生成」↔「后台日志」↔「用量明细」三者可以互相对上。
         _trace_id = uuid.uuid4().hex[:12]
+
+        def _record_audit(ch_id: str | None = None):
+            """把本次生成的上下文审计落库（独立 try；off 档 record 直接返回 None，不写库）。"""
+            try:
+                blocks = _audit_blocks
+                if blocks is None:
+                    if not ctx_meta.get("error"):
+                        return
+                    blocks = [{
+                        "key": "builder_error", "title": "上下文组装失败",
+                        "priority": 0, "chars": len(str(ctx_meta.get("error"))),
+                        "included": True, "truncated": False, "reason": "",
+                        "content": str(ctx_meta.get("error")),
+                    }]
+                context_audit.record(
+                    db, project_id=project_id, blocks=blocks, scene="chapter",
+                    article_id=body.article_id, chapter_id=ch_id or body.chapter_id,
+                    chapter_no=chapter_no, trace_id=_trace_id, batch_id=body.batch_id,
+                    budget_level=(ctx_meta.get("budget") or {}).get("level"),
+                    total_chars=ctx_meta.get("total_chars"),
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[generate_chapter] 上下文审计落库失败（不影响生成）: {type(e).__name__}: {e}")
+
         # 这几个变量只在 use_model 分支内被赋值；先置 None，保证留档/计量时能安全取用
         report = None
         _temp = None
@@ -684,6 +708,7 @@ def generate_chapter(project_id: str, body: GenerateRequest, db: Session = Depen
         # 重新生成场景直接跳过落库，提示用户先配置模型。
         if not use_model and body.chapter_id:
             yield sse_event("chunk", {"text": "\n\n[未配置可用模型，已保留原章节正文。请在「模型配置」中添加并设为默认后重试]"})
+            _record_audit()
             yield sse_event("done", {"chapter_id": body.chapter_id, "word_count": 0})
             return
 
@@ -694,6 +719,7 @@ def generate_chapter(project_id: str, body: GenerateRequest, db: Session = Depen
         can_save, block_reason = _can_persist(full, error_notes)
         if not can_save:
             yield sse_event("error", {"message": block_reason})
+            _record_audit()
             yield sse_event("done", {"chapter_id": body.chapter_id, "word_count": 0, "saved": False})
             return
 
@@ -743,6 +769,8 @@ def generate_chapter(project_id: str, body: GenerateRequest, db: Session = Depen
                     ),
                 )
         yield sse_event("saved", {"chapter_id": chapter.id, "word_count": chapter.word_count})
+        # 上下文审计落库（按 trace_id 与版本留档 / 用量日志对齐；默认 off 时不写库）
+        _record_audit(chapter.id)
 
         # ── Phase 4.1 最小 eval：把本次生成留档为一个「版本」 ──
         # 目的：让「改了配置之后是变好还是变坏」可被回答 ——
@@ -766,6 +794,8 @@ def generate_chapter(project_id: str, body: GenerateRequest, db: Session = Depen
                     "enable_thinking": body.enable_thinking,
                 },
                 metrics={
+                    "trace_id": _trace_id,
+                    "batch_id": body.batch_id,
                     "duration_ms": int((time.time() - _t0) * 1000),
                     "word_count": len(full),
                     "humanize_score": (report or {}).get("score"),

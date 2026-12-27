@@ -9,6 +9,7 @@
 
 - **[CTX-AUDIT-1] 上下文审计底座（feat/context-audit 第 1 步）**：新增 `context_audits` 表（一次生成一行、追加写，blocks JSON 结构化块列表，预留 scene/batch_id/trace_id）+ 服务 `context_audit.py`（`capture_level` / `record` / `list_audits` / `get_audit`，三档采集 off/meta/full，full 单块上限 8000 字截断标记，每项目保留最近 N 条自动清理，异常吞掉不拖主链）+ 配置键 `debug.capture_prompts`（默认 off）/ `debug.capture_keep`（默认 200）；单测 8 例，全量 900 绿。尚未接生成链路（第 2 步）。
 - **[CTX-AUDIT-2] builder 块结构补全（feat/context-audit 第 2 步）**：`BudgetPlan.debug()` 的 kept/dropped/truncated 补 `title`；新增 `BudgetPlan.audit_blocks(system_blocks=…)` 产出结构化块列表（system 侧 system_base/skills/globalref/humanize + 保留/截断/丢弃三态，含 content 与 reason）；`build_chapter_messages` 与 `build_discussion_system` 的 meta 新增 `audit_blocks`（chapter 的 system 侧成块、discussion 补 skills/advice/setting_catalog）；`routers/chapter.py` 与 `routers/discussion.py` 推 SSE 前 pop 掉 `audit_blocks`（防 ctx 事件体积暴涨）；单测 +5，全量 905 绿。仍未落库（第 3 步接）。
+- **[CTX-AUDIT-3] 章节生成链路落库接线（feat/context-audit 第 3 步）**：`routers/chapter.py` 新增 `_record_audit`（saved 后按 `chapter.id` 落库，失败路径也落一行带 `builder_error` 块；默认 off 不写库）；`GenerateRequest` 新增 `batch_id` 透传到审计；`chapter_variants.metrics` 塞 `trace_id`/`batch_id` 供对齐；前端 `PlanView` 批量生成生成批次号随请求传 `batch_id`；单测 +3，全量 908 绿，前端 build 绿。
 
 ## 2026-10-15
 
