@@ -101,8 +101,8 @@
 ### 1. 克隆与安装
 
 ```bash
-git clone https://github.com/wysdshg/AI-novel-creat.git
-cd AI-novel-creat
+git clone https://github.com/wysdshg/AI-novel-create.git
+cd AI-novel-create
 
 # 后端依赖（建议 Python 3.12 虚拟环境）
 python -m venv .venv
